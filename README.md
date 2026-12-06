@@ -31,6 +31,50 @@ python nodo.py --rol a --peer-port 9001
 ```
 La imagen recibida se guarda en `recibidos/rx_<nombre>` y se abre sola.
 
+## Interfaz web (recomendada para la demo)
+
+No necesita instalar nada más: usa la biblioteca estándar de Python (`http.server` con Server-Sent Events) y los mismos `NodoUDP` y `ProxyRuidoso` de la consola. No reescribe el protocolo.
+
+```bash
+python web.py        # Windows: py web.py   ·   macOS: python3 web.py
+```
+Se abre http://127.0.0.1:8000 con **Proxy + Nodo A + Nodo B** corriendo en el mismo proceso (simulación local).
+
+| Zona | Qué permite |
+|---|---|
+| Emisor / Receptor | alterna la vista; la topología muestra los puertos UDP y quién emite |
+| Enviar | texto o imagen (de `muestras/` o subida), sentido A→B o B→A |
+| Protección contra errores | **Sin protección** (por defecto) / **CRC** / **Hamming** / **CRC + Hamming**. VRC y LRC aparecen solos cuando existan en `errores.py` |
+| Canal ruidoso | ruido (bits dañados), pérdida y retraso, más los escenarios Limpio / 1 bit / 3 bits / Pérdida. Perfil del canal: medio (guiado: par trenzado, coaxial, fibra; no guiado: satélite, estación terrena, infrarrojo), sentido (Simplex / Half / Full-Duplex) y sincronía (Asíncrono / Síncrono / Isócrono) |
+| Monitor | 5 contadores (enviadas, corregidas, retransmitidas, perdidas, **llegaron dañadas**), barra de progreso y un registro en frases simples |
+| Lo que llegó | se compara con el original: en texto se marcan las letras alteradas; en imagen se muestran el original, la recibida y un mapa de píxeles dañados |
+
+### Con y sin protección
+
+| Protección | Con ruido en el canal |
+|---|---|
+| Sin protección | los datos dañados se aceptan tal cual: letras cambiadas, píxeles de colores |
+| CRC | detecta cada trama dañada, la rechaza (NACK) y se reenvía; llega intacto |
+| Hamming | corrige 1 bit sin reenviar; con 2 o más bits se equivoca y pasa dañado |
+| CRC + Hamming | corrige 1 bit y, si el daño es mayor, el CRC lo detecta y se reenvía; llega intacto |
+
+Las imágenes se reducen a 128 px y se envían como **BMP sin compresión**, así cada bit dañado se ve como un píxel cambiado. En un PNG o JPG comprimido, un solo bit suele dañar el archivo entero. Si el ruido alcanza el encabezado del BMP (los primeros bytes), la imagen no se puede abrir y la página lo explica.
+Sin protección, el receptor reemplaza los caracteres Base64 inválidos para poder reconstruir el archivo *con* su daño, en vez de fallar.
+
+La web ajusta sola lo técnico:
+- **Ruido:** afecta a la mitad de las tramas, en todos los modos, para que la comparación sea justa.
+- **ARQ:** ventana de 2 y un timeout que acompaña a la latencia del medio y al retraso.
+- **Canal inicial:** fibra óptica, Full-Duplex y Asíncrono.
+
+El jitter y el reordenamiento siguen disponibles desde la consola, en `proxy.py`.
+
+En red real (cada equipo abre su propia web):
+```bash
+py web.py --rol b --proxy --nodo-a IP_MAC:9002      # Windows (Chami): Nodo B + proxy
+python3 web.py --rol a --peer-host IP_WIN           # Mac (Javier): Nodo A
+```
+El canal se controla desde la web del equipo que corre el proxy. No corras `web.py` al mismo tiempo que `proxy.py` o `nodo.py` en la misma máquina, porque usan los mismos puertos (9000–9002).
+
 ## Cómo viaja una trama
 
 1. `trama.py` parte el texto (o la imagen en Base64) en tramas `DATA` numeradas y una `EOF` al final.
@@ -59,7 +103,7 @@ def verificar_vrc(bits: str, valor) -> bool: ...
 No hay que cambiar `Trama` ni `proxy.py`: el proxy conserva todas las claves de `control`.
 Si un nodo recibe un detector que su `errores.py` todavía no tiene, acepta la trama y lo avisa (`sin soporte local: VRC`).
 
-| Ruido en el proxy | Qué pasa en el receptor |
+| Ruido en el proxy (con protección CRC + Hamming) | Qué pasa en el receptor |
 |---|---|
 | `b1` (1 bit) | Hamming lo corrige → `ACK` (línea amarilla) |
 | `b2`, `b3` (2 o más bits) | Hamming no alcanza, el CRC lo detecta → `NACK` → retransmisión |
@@ -74,8 +118,7 @@ Si un nodo recibe un detector que su `errores.py` todavía no tiene, acepta la t
 | `loss 0..1` | probabilidad extra de pérdida |
 | `delay s` / `jitter s` | retardo fijo / variación aleatoria |
 | `reord 0..1` | probabilidad de reordenar paquetes |
-| `medio par_trenzado \| coaxial \| fibra_optica \| satelite \| estacion_terrena \| infrarrojo` | latencia y pérdida base |
-| `iface RS-232C \| RS-449 \| X.21 \| X.22` | velocidad de la interfaz (20 kbps … 2 Mbps, escalado) |
+| `medio par_trenzado \| coaxial \| fibra_optica \| satelite \| estacion_terrena \| infrarrojo` | latencia, pérdida base y velocidad del medio (de 115.2 kbit/s en infrarrojo a 100 Mbit/s en fibra) |
 | `modo s \| h \| f` | Simplex (sin canal de retorno: el ARQ no puede funcionar) / Half-Duplex (un sentido a la vez) / Full-Duplex |
 | `sync a \| s \| i` | Asíncrono (+25 % de bits de arranque y parada) / Síncrono / Isócrono (sin jitter) |
 | `on` / `off` | canal ruidoso / canal ideal |
@@ -84,7 +127,11 @@ Si un nodo recibe un detector que su `errores.py` todavía no tiene, acepta la t
 ## Comandos del nodo
 
 `msg <texto>`, `img <ruta>`, `peer <ip> [puerto]` (cambia entre cable y Wi-Fi sin reiniciar),
-`ventana <n>` (1 = parada y espera), `timeout <s>`, `hamming on|off`, `estado`, `salir`.
+`ventana <n>` (1 = parada y espera), `timeout <s>`, `proteccion ninguna|crc|hamming|crc+hamming`,
+`hamming on|off`, `det <clave> on|off`, `estado`, `salir`.
+
+Al arrancar: `python nodo.py --rol a --proteccion crc+hamming` (por defecto: `ninguna`).
+El emisor aborta si una trama supera 20 reintentos, o si pasan 5 timeouts seguidos sin ninguna respuesta (enlace caído o Simplex).
 
 ## Red real Mac ↔ Windows
 
@@ -145,15 +192,16 @@ Antes de empezar: proxy y Nodo B en Windows, Nodo A en la Mac (o los tres en loc
 | Tiempo | Quién | Acción | Qué se explica |
 |---|---|---|---|
 | 0:00–0:30 | Javier | Mostrar el diagrama A ↔ Proxy ↔ B | UDP no es confiable; el túnel lo vuelve confiable con detección/corrección + ARQ |
-| 0:30–1:00 | Nodo A | `msg HOLA MUNDO` con el canal limpio (`b0`) | Trama JSON (seq, tipo, payload, control), ACK por trama, texto reconstruido |
-| 1:00–1:45 | Proxy → Nodo A | `b1`, `pruido 1`, `msg CORRECCION HAMMING` | Líneas amarillas: Hamming ubica y corrige el bit (síndrome, distancia 1) sin retransmitir |
-| 1:45–2:30 | Proxy → Nodo A | `b3`, `pruido 0.5`, `msg TRES BITS` | Hamming no alcanza, CRC-16 detecta → NACK → Go-Back-N retransmite |
-| 2:30–3:00 | Proxy → Nodo A | `limpio`, `loss 0.3` y otro `msg` | Pérdida (atenuación) → timeout → retransmisión |
-| 3:00–3:45 | Proxy → Nodo B | `loss 0`, `b1`, `medio satelite`; en el nodo, `timeout 1.5` e `img muestras/<imagen>` | Medio no guiado con más latencia; la imagen llega en sentido B → A y se abre sola |
-| 3:45–4:15 | Proxy → Nodo A | `modo s` y luego `msg X` | Simplex: sin canal de retorno no hay ACK, el ARQ aborta. `modo f` para volver |
-| 4:15–4:45 | Nodo A | `peer <ip wifi>` (si hay tiempo) | Mismo túnel por cable Ethernet y por hotspot Wi-Fi |
+| 0:30–1:00 | Web | Escenario **Limpio**, enviar un texto | Trama JSON (seq, tipo, payload, control), ACK por trama, texto reconstruido |
+| 1:00–1:45 | Web | **Sin protección** + **3 bits**: enviar texto y luego una imagen | Las letras y los píxeles llegan cambiados y nadie lo nota (contador "Llegaron dañadas") |
+| 1:45–2:15 | Web | **Hamming** + **1 bit** | Hamming ubica y corrige el bit (síndrome, distancia 1) sin retransmitir |
+| 2:15–2:45 | Web | **CRC + Hamming** + **3 bits**, misma imagen | Hamming no alcanza, CRC-16 detecta → NACK → Go-Back-N retransmite; la imagen llega idéntica |
+| 2:45–3:15 | Web | Escenario **Pérdida** y otro texto | Pérdida (atenuación) → timeout → retransmisión |
+| 3:15–3:45 | Web | Medio **Satélite**, sentido B → A | Medio no guiado con más latencia; el timeout se ajusta solo |
+| 3:45–4:15 | Web | Sentido del canal **Simplex** y enviar | Sin canal de retorno no hay ACK: tras 5 timeouts el ARQ aborta. Volver a Full-Duplex |
+| 4:15–4:45 | Web (Mac) | Cambiar la IP del proxy (si hay tiempo) | Mismo túnel por cable Ethernet y por hotspot Wi-Fi |
 
 ## Consejos para la demo
 
-- Con `medio satelite`, sube el timeout del nodo (`timeout 1.5`) para evitar retransmisiones falsas.
-- Usa imágenes pequeñas (10 a 30 KB). Con pérdida, una de 23 KB tarda unos 15 s; con `ventana 4` baja el tiempo.
+- En la consola, con `medio satelite` sube el timeout del nodo (`timeout 1.5`); la web lo hace sola.
+- En la web, cualquier imagen sirve: se reduce a 128 px (unas 190 tramas). Con CRC y 3 bits de ruido tarda unos 3 a 5 s en localhost.

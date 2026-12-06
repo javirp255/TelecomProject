@@ -10,7 +10,7 @@ class Trama:
     seq: int
     tipo: str  # "DATA", "ACK", "NACK", "EOF"
     payload: str = ""
-    perfil: str = "guiado / RS-232C / full-duplex / asincrono"
+    perfil: str = "guiado / full-duplex / asincrono"
     control: Dict[str, Any] = field(default_factory=dict)
 
     def a_json(self) -> str:
@@ -49,7 +49,7 @@ def fragmentar_texto(texto: str, tamano_bloque: int = 8) -> List[str]:
 def crear_tramas_de_texto(
     texto: str,
     tamano_bloque: int = 8,
-    perfil: str = "guiado / RS-232C / full-duplex / asincrono",
+    perfil: str = "guiado / full-duplex / asincrono",
 ) -> List[Trama]:
     """Genera una lista de tramas DATA numeradas y una trama EOF al final."""
     trozos = fragmentar_texto(texto, tamano_bloque=tamano_bloque)
@@ -87,7 +87,7 @@ def reconstruir_texto(tramas: List[Trama]) -> str:
 def crear_tramas_de_archivo(
     ruta_archivo: str | Path,
     tamano_bloque: int = 512,
-    perfil: str = "guiado / RS-232C / full-duplex / asincrono",
+    perfil: str = "guiado / full-duplex / asincrono",
 ) -> List[Trama]:
     """Lee un archivo (como una imagen), lo codifica en Base64 y genera tramas DATA + EOF."""
     path = Path(ruta_archivo)

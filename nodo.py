@@ -60,6 +60,7 @@ Direccion = Tuple[str, int]
 GENERADOR_CRC = "11000000000000101"  # CRC-16 (x^16 + x^15 + x^2 + 1)
 BLOQUE_TEXTO = 8
 BLOQUE_ARCHIVO = 256
+LIMITE_SIN_RESPUESTA = 5  # timeouts seguidos sin ningún ACK/NACK -> el enlace se da por caído
 CARPETA_RECIBIDOS = Path("recibidos")
 EXT_IMAGEN = (".png", ".jpg", ".jpeg", ".bmp", ".gif")
 
@@ -185,11 +186,59 @@ def verificar_trama(trama: Trama) -> Tuple[bool, bool, str]:
             partes.append("-> 2+ bits dañados")
         return False, False, ", ".join(partes)
     if not pasaron:
-        partes.append("sin detectores verificables")
+        partes.append("sin detección: se acepta tal cual")
 
     if ham:
         trama.payload = bits_a_texto(bits)
     return True, corregida, ", ".join(partes)
+
+
+_ALFABETO_B64 = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+
+
+def sanear_base64(tramas: List[Trama]) -> List[Trama]:
+    """
+    Sin protección, el ruido puede dejar caracteres que no son Base64 en el payload.
+    Para que el archivo se pueda reconstruir *con* el daño (y no falle entero),
+    cada carácter inválido se cambia por 'A' y cada bloque conserva su largo original.
+    Si los datos llegaron intactos, no cambia nada.
+    """
+    datos = sorted((t for t in tramas if t.tipo == "DATA"), key=lambda t: t.seq)
+    if not datos:
+        return tramas
+    largo_bloque = max(len(t.payload) for t in datos)
+    limpias: List[Trama] = []
+    for i, t in enumerate(datos):
+        ultimo = i == len(datos) - 1
+        texto = t.payload
+        relleno = ""
+        if ultimo:
+            nucleo = texto.rstrip("=")
+            relleno, texto = texto[len(nucleo):], nucleo
+        texto = "".join(c if c in _ALFABETO_B64 else "A" for c in texto)
+        if not ultimo:
+            texto = texto[:largo_bloque].ljust(largo_bloque, "A")
+        else:
+            faltan = (-(len(texto) + len(relleno))) % 4
+            texto += "A" * faltan
+        limpias.append(Trama(seq=t.seq, tipo=t.tipo, payload=texto + relleno, perfil=t.perfil, control=t.control))
+    return limpias
+
+
+# Modos de protección: "ninguna", "crc", "hamming", "crc+hamming", "vrc+hamming"...
+def parsear_proteccion(modo: str) -> Tuple[List[str], bool]:
+    """'crc+hamming' -> (['crc'], True); 'ninguna' -> ([], False)."""
+    partes = {p.strip().lower() for p in modo.split("+") if p.strip()} - {"ninguna"}
+    desconocidas = partes - set(DETECTORES) - {"hamming"}
+    if desconocidas:
+        raise ValueError(f"Protección desconocida: {', '.join(sorted(desconocidas))} "
+                         f"(disponibles: ninguna, hamming, {', '.join(DETECTORES)})")
+    return [d for d in DETECTORES if d in partes], "hamming" in partes
+
+
+def describir_proteccion(detectores: List[str], hamming: bool) -> str:
+    partes = [d.upper() for d in detectores] + (["Hamming"] if hamming else [])
+    return " + ".join(partes) if partes else "Sin protección"
 
 
 # ===================================================================== nodo
@@ -201,12 +250,13 @@ class NodoUDP:
         peer: Direccion,
         ventana: int = 2,
         timeout_seg: float = 1.0,
-        max_reintentos: int = 8,
+        max_reintentos: int = 20,
         usar_hamming: bool = True,
         detectores: Optional[List[str]] = None,
     ) -> None:
         self.nombre = nombre
-        self.detectores: List[str] = [d for d in (detectores or list(DETECTORES)) if d in DETECTORES] or ["crc"]
+        # Lista vacía = sin detección (los datos dañados se aceptan tal cual)
+        self.detectores: List[str] = [d for d in (list(DETECTORES) if detectores is None else detectores) if d in DETECTORES]
         self.bind_addr = bind
         self.peer_addr = peer
         self.ventana = ventana
@@ -231,9 +281,22 @@ class NodoUDP:
         self._rx_inicio = 0.0
         self.recepcion_completa = threading.Event()   # útil para pruebas automáticas
 
+        # Ganchos para interfaces externas (web.py). La consola funciona igual sin ellos.
+        self.on_evento: Optional[Callable[[Dict[str, Any]], None]] = None
+        self.abrir_imagenes = True
+
     # ---------------------------------------------------------- utilidades
     def _log(self, color: str, etiqueta: str, texto: str) -> None:
         console.print(f"[{color}][{self.nombre} {etiqueta}][/{color}] {texto}")
+
+    def _emitir(self, evento: str, **datos: Any) -> None:
+        """Publica un evento estructurado (lo usa la interfaz web para el monitor)."""
+        if self.on_evento is None:
+            return
+        try:
+            self.on_evento({"t": time.time(), "nodo": self.nombre, "evento": evento, **datos})
+        except Exception:
+            pass
 
     def _responder(self, tipo: str, seq: int, id_tx: str) -> None:
         resp = Trama(seq=seq, tipo=tipo, payload="", control={"id_tx": id_tx, "origen": self.nombre})
@@ -247,12 +310,20 @@ class NodoUDP:
         self._rx_inicio = time.time()
         self.recepcion_completa.clear()
 
-    def _manejar_trama_datos(self, trama: Trama) -> None:
+    def _manejar_trama_datos(self, trama: Trama, tam: int = 0) -> None:
         id_tx = str(trama.control.get("id_tx", ""))
+        base_evt = {
+            "seq": trama.seq, "tipo": trama.tipo, "bytes": tam, "id_tx": id_tx,
+            # para la web: ¿la trama traía algo con qué revisarla?
+            "verificada": any(k in trama.control for k in CLAVES_DETECCION),
+            "hamming": "hamming" in trama.control,
+        }
 
         # Duplicado de una transferencia ya terminada (se perdió nuestro ACK): re-confirmar
         if id_tx and id_tx == self._rx_id_terminado:
             self._responder("ACK", trama.seq, id_tx)
+            self._emitir("RX", resultado="duplicada", respuesta=f"ACK({trama.seq})",
+                         detalle="transferencia ya completada", **base_evt)
             return
 
         if id_tx != self._rx_id:
@@ -260,6 +331,7 @@ class NodoUDP:
                 return  # trama huérfana de una transferencia que no vimos empezar
             self._nueva_recepcion(id_tx)
             self._log("bold magenta", "RX", f"Nueva transferencia id={id_tx} | perfil: {trama.perfil}")
+            self._emitir("RX_INICIO", id_tx=id_tx, perfil=trama.perfil, modo=trama.control.get("modo", "texto"))
 
         st = self._rx_stats
         valida, corregida, detalle = verificar_trama(trama)
@@ -269,12 +341,14 @@ class NodoUDP:
             st["rechazadas"] += 1
             self._responder("NACK", esperado, id_tx)
             self._log("red", "RX", f"{trama.tipo}({trama.seq}) -> NACK({esperado}) | {detalle}")
+            self._emitir("RX", resultado="rechazada", respuesta=f"NACK({esperado})", detalle=detalle, **base_evt)
             return
 
         if trama.seq < esperado:
             st["duplicadas"] += 1
             self._responder("ACK", esperado - 1, id_tx)
             self._log("dim", "RX", f"{trama.tipo}({trama.seq}) duplicada -> ACK({esperado - 1})")
+            self._emitir("RX", resultado="duplicada", respuesta=f"ACK({esperado - 1})", detalle=detalle, **base_evt)
             return
 
         accion, seq_ref = self.receptor.procesar_trama(trama, error_detectado=False)
@@ -289,6 +363,8 @@ class NodoUDP:
             color = "red"
             detalle = f"fuera de orden (esperaba {esperado})"
         self._log(color, "RX", f"{trama.tipo}({trama.seq}) -> {accion}({seq_ref}) | {detalle}")
+        resultado = ("corregida" if corregida else "ok") if accion == "ACK" else "fuera_orden"
+        self._emitir("RX", resultado=resultado, respuesta=f"{accion}({seq_ref})", detalle=detalle, **base_evt)
 
         if trama.tipo == "EOF" and accion == "ACK":
             self._finalizar_recepcion(trama)
@@ -308,19 +384,30 @@ class NodoUDP:
         try:
             if modo == "archivo":
                 nombre = Path(str(eof.control.get("archivo", "recibido.bin"))).name
-                salida = reconstruir_archivo(tramas, CARPETA_RECIBIDOS / f"rx_{nombre}")
+                salida = reconstruir_archivo(sanear_base64(tramas), CARPETA_RECIBIDOS / f"rx_{nombre}")
                 contenido = f"Archivo guardado en [bold]{salida}[/bold] ({salida.stat().st_size} bytes)"
             else:
                 salida = None
                 contenido = f"[bold]{reconstruir_texto(tramas)}[/bold]"
         except Exception as exc:
             console.print(Panel(f"[red]No se pudo reconstruir: {exc}[/red]", title="Recepción fallida"))
+            self._emitir("RX_ERROR", detalle=str(exc))
             return
 
         console.print(Panel(contenido, title=f"{self.nombre}: recepción completa", border_style="green"))
         console.print(Panel(resumen, title="Estadísticas RX", expand=False))
+        self._emitir(
+            "RX_FIN",
+            id_tx=self._rx_id_terminado,
+            modo=modo,
+            texto=reconstruir_texto(tramas) if salida is None else None,
+            archivo=salida.name if salida is not None else None,
+            bytes_archivo=salida.stat().st_size if salida is not None else None,
+            stats=dict(self._rx_stats),
+            segundos=round(segundos, 2),
+        )
         self.recepcion_completa.set()
-        if salida is not None and salida.suffix.lower() in EXT_IMAGEN:
+        if self.abrir_imagenes and salida is not None and salida.suffix.lower() in EXT_IMAGEN:
             abrir_archivo_visual(salida)
 
     # ============================================================ hilo RX
@@ -329,6 +416,8 @@ class NodoUDP:
             trama = Trama.desde_bytes(raw)
         except Exception:
             self._log("red", "RX", f"Datagrama ilegible de {src[0]}:{src[1]}, se descarta (lo cubre el timeout)")
+            self._emitir("RX", resultado="ilegible", tipo="?", seq=None, bytes=len(raw),
+                         detalle="datagrama no deserializable")
             return
 
         if trama.tipo in ("ACK", "NACK"):
@@ -336,7 +425,7 @@ class NodoUDP:
             return
 
         with self._lock:
-            self._manejar_trama_datos(trama)
+            self._manejar_trama_datos(trama, len(raw))
 
     def bucle_recepcion(self) -> None:
         while not self._stop.is_set():
@@ -355,8 +444,11 @@ class NodoUDP:
 
     # ======================================================= lado EMISOR
     def _tx(self, trama: Trama, etiqueta: str, color: str) -> None:
-        enviar_datagrama(self.sock, trama.a_bytes(), self.peer_addr)
+        data = trama.a_bytes()
+        enviar_datagrama(self.sock, data, self.peer_addr)
         self._log(color, etiqueta, f"{trama.tipo}({trama.seq})")
+        evento, _, motivo = etiqueta.partition("-")
+        self._emitir(evento, seq=trama.seq, tipo=trama.tipo, bytes=len(data), motivo=motivo or None)
 
     def enviar_tramas_confiable(self, tramas: List[Trama]) -> bool:
         """Envía las tramas con ARQ (ventana deslizante). Devuelve True si todas fueron confirmadas."""
@@ -372,22 +464,28 @@ class NodoUDP:
             total = len(tramas)
             control = ControlARQ(tamano_ventana=self.ventana, max_reintentos=self.max_reintentos)
             st = {"enviadas": 0, "retransmitidas": 0, "ACK": 0, "NACK": 0, "timeouts": 0}
-            ultimo_rtx: Dict[int, float] = {}
+            # Go-Back-N: si la trama k llega dañada, cada trama que ya venía detrás también
+            # provoca un NACK(k). Esos NACK repetidos se cuentan aquí para no reenviar de más.
+            nack_repetidos: Dict[int, int] = {}
+            timeouts_seguidos = 0
+            motivo_fallo = ""
             inicio = time.time()
             self._log(
                 "bold blue", "TX",
                 f"id={id_tx} | {total} tramas -> {self.peer_addr[0]}:{self.peer_addr[1]} "
-                f"| ventana={self.ventana} | detección={'+'.join(d.upper() for d in self.detectores)} "
-                f"| Hamming={'sí' if self.usar_hamming else 'no'}",
+                f"| ventana={self.ventana} | protección={describir_proteccion(self.detectores, self.usar_hamming)}",
+            )
+            self._emitir(
+                "TX_INICIO", id_tx=id_tx, total=total, ventana=self.ventana,
+                destino=f"{self.peer_addr[0]}:{self.peer_addr[1]}",
+                detectores=list(self.detectores), hamming=self.usar_hamming,
             )
 
             def retransmitir(desde: int, motivo: str) -> None:
                 for rt in control.manejar_nack_o_timeout(desde, tramas, motivo=motivo):
                     self._tx(rt, f"RTX-{motivo}", "yellow")
                     st["retransmitidas"] += 1
-                ultimo_rtx[desde] = time.time()
 
-            exito = True
             while control.base < total and not self._stop.is_set():
                 while control.puede_enviar(total):
                     t = tramas[control.siguiente_seq]
@@ -399,25 +497,39 @@ class NodoUDP:
                     tipo, seq, rid = self._respuestas.get(timeout=self.timeout_seg)
                 except queue.Empty:
                     st["timeouts"] += 1
+                    timeouts_seguidos += 1
+                    if timeouts_seguidos > LIMITE_SIN_RESPUESTA:
+                        motivo_fallo = "sin_respuesta"
+                        break
+                    self._emitir("TIMEOUT", seq=control.base, base=control.base, total=total)
+                    nack_repetidos.clear()
                     retransmitir(control.base, "TIMEOUT")
                 else:
                     if rid != id_tx:
                         continue
+                    timeouts_seguidos = 0
                     st[tipo] += 1
                     if tipo == "ACK":
                         control.recibir_ack(seq)
                         self._log("cyan", "TX", f"ACK({seq}) -> base={control.base}")
+                        self._emitir(tipo, seq=seq, tipo=tipo, base=control.base, total=total)
                     else:
                         self._log("red", "TX", f"NACK({seq})")
                         if seq - 1 >= control.base:          # NACK(n) confirma todo lo anterior a n
                             control.recibir_ack(seq - 1)
-                        # Go-Back-N manda varios NACK por el mismo error: solo reaccionamos al primero
-                        if seq >= control.base and time.time() - ultimo_rtx.get(seq, 0) > self.timeout_seg / 2:
-                            retransmitir(seq, "NACK")
+                        self._emitir(tipo, seq=seq, tipo=tipo, base=control.base, total=total)
+                        if seq >= control.base:
+                            if nack_repetidos.get(seq, 0) > 0:
+                                nack_repetidos[seq] -= 1   # eco de tramas que ya venían detrás: se ignora
+                            else:
+                                en_camino = control.siguiente_seq - 1 - seq
+                                retransmitir(seq, "NACK")
+                                nack_repetidos[seq] = max(0, en_camino)
 
                 if control.reintentos_por_seq.get(control.base, 0) > self.max_reintentos:
-                    exito = False
+                    motivo_fallo = "reintentos"
                     break
+            exito = not motivo_fallo and control.base >= total
 
             segundos = time.time() - inicio
             tabla = Table.grid(padding=(0, 2))
@@ -428,8 +540,12 @@ class NodoUDP:
                 console.print(Panel(tabla, title=f"{self.nombre}: transmisión confirmada ({total} tramas)",
                                     border_style="green", expand=False))
             else:
-                console.print(Panel(tabla, title=f"{self.nombre}: ABORTADA, trama {control.base} superó "
-                                                 f"{self.max_reintentos} reintentos", border_style="red", expand=False))
+                razon = (f"{LIMITE_SIN_RESPUESTA} timeouts seguidos sin respuesta del receptor"
+                         if motivo_fallo == "sin_respuesta"
+                         else f"la trama {control.base} superó {self.max_reintentos} reintentos")
+                console.print(Panel(tabla, title=f"{self.nombre}: ABORTADA, {razon}", border_style="red", expand=False))
+            self._emitir("TX_FIN", exito=exito, total=total, base=control.base, stats=st,
+                         segundos=round(segundos, 2), id_tx=id_tx, motivo=motivo_fallo or None)
             return exito
 
     def enviar_texto(self, texto: str) -> bool:
@@ -447,10 +563,10 @@ class NodoUDP:
         tabla.add_row("Destino (proxy)", f"{self.peer_addr[0]}:{self.peer_addr[1]}")
         tabla.add_row("Ventana ARQ", str(self.ventana))
         tabla.add_row("Timeout / reintentos", f"{self.timeout_seg:.2f} s / {self.max_reintentos}")
-        activos = ", ".join("CRC-16" if d == "crc" else d.upper() for d in self.detectores)
-        disponibles = ", ".join(d.upper() for d in DETECTORES)
-        tabla.add_row("Detección activa", f"{activos}  (disponibles: {disponibles})")
-        tabla.add_row("Corrección", "Hamming (1 bit)" if self.usar_hamming else "desactivada")
+        prot = describir_proteccion(self.detectores, self.usar_hamming)
+        color = "red" if prot == "Sin protección" else "green"
+        tabla.add_row("Protección", f"[{color}]{prot}[/{color}]  (opciones: ninguna, hamming, "
+                                    f"{', '.join(DETECTORES)} y combinaciones con +)")
         console.print(tabla)
 
     def _ayuda(self) -> None:
@@ -461,6 +577,7 @@ class NodoUDP:
                 "[bold]peer <ip> \\[puerto][/bold]   cambiar destino (cable <-> Wi-Fi)\n"
                 "[bold]ventana <n>[/bold]          tamaño de ventana ARQ (1 = parada y espera)\n"
                 "[bold]timeout <seg>[/bold]        tiempo de espera de ACK\n"
+                "[bold]proteccion <modo>[/bold]    ninguna | crc | hamming | crc+hamming\n"
                 "[bold]hamming on|off[/bold]       activar/desactivar corrección Hamming\n"
                 "[bold]det <clave> on|off[/bold]   activar/desactivar un detector (crc, vrc, lrc)\n"
                 "[bold]estado[/bold]  [bold]ayuda[/bold]  [bold]salir[/bold]",
@@ -502,10 +619,13 @@ class NodoUDP:
             elif partes[1] == "on" and clave not in self.detectores:
                 self.detectores.append(clave)
             elif partes[1] == "off" and clave in self.detectores:
-                if len(self.detectores) == 1:
-                    console.print("[red]Debe quedar al menos un detector activo.[/red]")
-                else:
-                    self.detectores.remove(clave)
+                self.detectores.remove(clave)
+            self.mostrar_estado()
+        elif cmd == "proteccion" and partes:
+            try:
+                self.detectores, self.usar_hamming = parsear_proteccion(partes[0])
+            except ValueError as exc:
+                console.print(f"[red]{exc}[/red]")
             self.mostrar_estado()
         elif cmd == "estado":
             self.mostrar_estado()
@@ -548,10 +668,14 @@ def main() -> None:
     parser.add_argument("--peer-port", type=int, default=9000, help="puerto del proxy")
     parser.add_argument("--ventana", type=int, default=2)
     parser.add_argument("--timeout", type=float, default=1.0)
-    parser.add_argument("--sin-hamming", action="store_true")
-    parser.add_argument("--detectores", help="lista separada por comas, ej. crc,vrc,lrc (por defecto: todos los disponibles)")
+    parser.add_argument("--proteccion", default="ninguna",
+                        help="ninguna (por defecto) | crc | hamming | crc+hamming (también vrc/lrc cuando existan)")
     args = parser.parse_args()
 
+    try:
+        detectores, usar_hamming = parsear_proteccion(args.proteccion)
+    except ValueError as exc:
+        parser.error(str(exc))
     rol = ROLES[args.rol or "b"]
     nodo = NodoUDP(
         nombre=args.nombre or rol["nombre"],
@@ -559,8 +683,8 @@ def main() -> None:
         peer=(args.peer_host, args.peer_port),
         ventana=args.ventana,
         timeout_seg=args.timeout,
-        usar_hamming=not args.sin_hamming,
-        detectores=[d.strip().lower() for d in args.detectores.split(",")] if args.detectores else None,
+        usar_hamming=usar_hamming,
+        detectores=detectores,
     )
     nodo.iniciar()
 

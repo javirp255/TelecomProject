@@ -1,0 +1,457 @@
+"""
+web.py - Interfaz web local del Túnel de Transmisión Confiable sobre UDP (Bloque B)
+
+No reescribe el protocolo: usa los mismos NodoUDP (nodo.py) y ProxyRuidoso (proxy.py),
+que a su vez usan trama.py, errores.py y arq.py. Solo se suscribe a sus eventos
+y los muestra en el navegador en tiempo real (Server-Sent Events).
+
+Sin dependencias extra (solo biblioteca estándar + rich, que ya usa el proyecto).
+
+Modos de arranque:
+  python web.py
+      Simulación local: Proxy + Nodo A + Nodo B dentro de este proceso (ideal para practicar).
+  python web.py --rol b --proxy --nodo-a IP_MAC:9002
+      Windows (Chami): Nodo B + proxy ruidoso; la Mac se conecta al puerto 9000.
+  python web.py --rol a --peer-host IP_WIN
+      Mac (Javier): solo Nodo A; el canal se controla desde la web de Windows.
+
+Después abrir http://127.0.0.1:8000 (se abre sola).
+"""
+import argparse
+import json
+import mimetypes
+import queue
+import threading
+import time
+import webbrowser
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from urllib.parse import unquote, urlparse
+
+import nodo as N
+import proxy as P
+
+RAIZ = Path(__file__).resolve().parent
+CARPETA_WEB = RAIZ / "web"
+CARPETAS = {
+    "muestras": RAIZ / "muestras",
+    "subidas": RAIZ / "subidas",
+    "recibidos": RAIZ / "recibidos",
+}
+N.CARPETA_RECIBIDOS = CARPETAS["recibidos"]  # los nodos guardan aquí lo que reciben
+MAX_SUBIDA = 2 * 1024 * 1024
+
+
+def config_canal_demo() -> P.ConfigCanal:
+    """
+    Canal inicial de la web: fibra óptica (casi sin pérdida base), Full-Duplex, Asíncrono.
+    El ruido afecta a la mitad de las tramas: así, con protección, el ARQ siempre logra
+    entregar, y sin protección se ve el daño en parte del mensaje o de la imagen.
+    """
+    return P.ConfigCanal(medio="fibra_optica", prob_ruido=0.5)
+
+
+def timeout_auto(cfg: P.ConfigCanal) -> float:
+    """Timeout de ARQ suficiente para ida y vuelta por el proxy (latencia del medio + retraso + jitter)."""
+    ida = P.MEDIOS[cfg.medio]["latencia_base"] + cfg.retardo_fijo + cfg.jitter_max
+    return round(max(1.0, 2 * ida + 0.6), 1)
+
+
+# ================================================================ eventos
+class BusEventos:
+    """Reparte los eventos de nodos y proxy a todos los navegadores conectados."""
+
+    def __init__(self, historial: int = 600) -> None:
+        self._subs: List["queue.Queue[Dict[str, Any]]"] = []
+        self._historial: deque = deque(maxlen=historial)
+        self._lock = threading.Lock()
+
+    def publicar(self, evento: Dict[str, Any]) -> None:
+        with self._lock:
+            self._historial.append(evento)
+            for q in self._subs:
+                try:
+                    q.put_nowait(evento)
+                except queue.Full:
+                    pass
+
+    def suscribir(self) -> "tuple[queue.Queue, list]":
+        q: "queue.Queue[Dict[str, Any]]" = queue.Queue(maxsize=5000)
+        with self._lock:
+            self._subs.append(q)
+            return q, list(self._historial)
+
+    def desuscribir(self, q: "queue.Queue") -> None:
+        with self._lock:
+            if q in self._subs:
+                self._subs.remove(q)
+
+
+# ================================================================ sistema
+class Sistema:
+    """Arranca los nodos (y el proxy si corresponde) y expone operaciones para la web."""
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.bus = BusEventos()
+        self.modo = "local" if args.rol is None else "red"
+        self.nodos: Dict[str, N.NodoUDP] = {}
+        self.proxy: Optional[P.ProxyRuidoso] = None
+        self.proxy_remoto = ""
+        self._ocupados: set = set()
+        self._lock_ocupados = threading.Lock()
+
+        if self.modo == "local":
+            self.proxy = P.ProxyRuidoso(
+                ("127.0.0.1", 9000), ("127.0.0.1", 9002), ("127.0.0.1", 9001), config_canal_demo()
+            )
+            self.nodos["Nodo-A"] = N.NodoUDP("Nodo-A", ("127.0.0.1", 9002), ("127.0.0.1", 9000))
+            self.nodos["Nodo-B"] = N.NodoUDP("Nodo-B", ("127.0.0.1", 9001), ("127.0.0.1", 9000))
+        else:
+            rol = N.ROLES[args.rol]
+            nodo = N.NodoUDP(rol["nombre"], ("0.0.0.0", rol["bind_port"]), (args.peer_host, args.peer_port))
+            self.nodos[nodo.nombre] = nodo
+            if args.proxy:
+                self.proxy = P.ProxyRuidoso(
+                    P.parsear_direccion(args.listen),
+                    P.parsear_direccion(args.nodo_a),
+                    P.parsear_direccion(args.nodo_b),
+                    config_canal_demo(),
+                )
+            else:
+                self.proxy_remoto = f"{args.peer_host}:{args.peer_port}"
+
+        try:
+            detectores, hamming = N.parsear_proteccion(args.proteccion)
+        except ValueError as exc:
+            raise SystemExit(str(exc))
+        for n in self.nodos.values():
+            n.detectores, n.usar_hamming = detectores, hamming  # por defecto: sin protección
+            n.timeout_seg = args.timeout
+            n.on_evento = self.bus.publicar
+            n.abrir_imagenes = False  # la imagen se muestra en la web
+            threading.Thread(target=n.bucle_recepcion, daemon=True).start()
+        if self.proxy is not None:
+            self.proxy.on_evento = self.bus.publicar
+            threading.Thread(target=self.proxy.bucle_red, daemon=True).start()
+
+    # ------------------------------------------------------------- estado
+    def estado(self) -> Dict[str, Any]:
+        nodos = []
+        for n in self.nodos.values():
+            nodos.append({
+                "nombre": n.nombre,
+                "escucha": f"{n.bind_addr[0]}:{n.bind_addr[1]}",
+                "destino": f"{n.peer_addr[0]}:{n.peer_addr[1]}",
+                "ventana": n.ventana,
+                "timeout": n.timeout_seg,
+                "reintentos": n.max_reintentos,
+                "detectores": list(n.detectores),
+                "hamming": n.usar_hamming,
+                "ocupado": n.nombre in self._ocupados,
+            })
+        proxy = None
+        if self.proxy is not None:
+            c = self.proxy.cfg
+            with self.proxy._lock:
+                proxy = {
+                    "escucha": f"{self.proxy.listen_addr[0]}:{self.proxy.listen_addr[1]}",
+                    "nodo_a": f"{self.proxy.nodo_a[0]}:{self.proxy.nodo_a[1]}",
+                    "nodo_b": f"{self.proxy.nodo_b[0]}:{self.proxy.nodo_b[1]}",
+                    "perfil": c.etiqueta_perfil(),
+                    "cfg": {
+                        "activo": c.activo, "bits_error": c.bits_error, "prob_ruido": c.prob_ruido,
+                        "prob_perdida": c.prob_perdida, "retardo_fijo": c.retardo_fijo,
+                        "jitter_max": c.jitter_max, "reordenar_prob": c.reordenar_prob,
+                        "medio": c.medio, "sentido": c.sentido,
+                        "sincronia": c.sincronia,
+                    },
+                    "stats": dict(c.stats),
+                }
+        muestras = sorted(
+            p.name for p in CARPETAS["muestras"].glob("*")
+            if p.is_file() and p.stat().st_size > 0 and p.suffix.lower() in N.EXT_IMAGEN
+        ) if CARPETAS["muestras"].is_dir() else []
+        return {
+            "modo": self.modo,
+            "nodos": nodos,
+            "proxy": proxy,
+            "proxy_remoto": self.proxy_remoto,
+            "detectores_disponibles": list(N.DETECTORES),
+            "detectores_conocidos": list(N.CLAVES_DETECCION),
+            "opciones": {
+                "medios": {k: {"guiado": v["guiado"], "latencia_ms": v["latencia_base"] * 1000}
+                           for k, v in P.MEDIOS.items()},
+                "sentidos": list(P.SENTIDOS.values()),
+                "sincronias": list(P.SINCRONIAS.values()),
+            },
+            "muestras": muestras,
+        }
+
+    # -------------------------------------------------------- configuración
+    def actualizar_canal(self, d: Dict[str, Any]) -> None:
+        if self.proxy is None:
+            raise ValueError("El proxy no corre en este equipo")
+        c = self.proxy.cfg
+        prob = lambda v: max(0.0, min(1.0, float(v)))
+        with self.proxy._lock:
+            if "activo" in d:
+                c.activo = bool(d["activo"])
+            if "bits_error" in d:
+                c.bits_error = max(0, min(16, int(d["bits_error"])))
+            if "prob_ruido" in d:
+                c.prob_ruido = prob(d["prob_ruido"])
+            if "prob_perdida" in d:
+                c.prob_perdida = prob(d["prob_perdida"])
+            if "reordenar_prob" in d:
+                c.reordenar_prob = prob(d["reordenar_prob"])
+            if "retardo_fijo" in d:
+                c.retardo_fijo = max(0.0, min(5.0, float(d["retardo_fijo"])))
+            if "jitter_max" in d:
+                c.jitter_max = max(0.0, min(5.0, float(d["jitter_max"])))
+            if d.get("medio") in P.MEDIOS:
+                c.medio = d["medio"]
+            if d.get("sentido") in P.SENTIDOS.values():
+                c.sentido = d["sentido"]
+            if d.get("sincronia") in P.SINCRONIAS.values():
+                c.sincronia = d["sincronia"]
+            timeout = timeout_auto(c)
+        for n in self.nodos.values():  # ARQ automático: el timeout acompaña a la latencia del canal
+            n.timeout_seg = timeout
+
+    def actualizar_errores(self, d: Dict[str, Any]) -> None:
+        for n in self.nodos.values():
+            if "detectores" in d:  # lista vacía = sin detección
+                n.detectores = [x for x in d["detectores"] if x in N.DETECTORES]
+            if "hamming" in d:
+                n.usar_hamming = bool(d["hamming"])
+            if "ventana" in d:
+                n.ventana = max(1, min(16, int(d["ventana"])))
+            if "timeout" in d:
+                n.timeout_seg = max(0.1, min(10.0, float(d["timeout"])))
+            if "reintentos" in d:
+                n.max_reintentos = max(1, min(50, int(d["reintentos"])))
+
+    def cambiar_destino(self, d: Dict[str, Any]) -> None:
+        n = self._nodo(d.get("desde"))
+        n.peer_addr = (str(d["host"]).strip(), int(d.get("puerto") or n.peer_addr[1]))
+
+    # --------------------------------------------------------------- envío
+    def _nodo(self, nombre: Optional[str]) -> N.NodoUDP:
+        if nombre in self.nodos:
+            return self.nodos[nombre]
+        if len(self.nodos) == 1:
+            return next(iter(self.nodos.values()))
+        raise ValueError(f"Nodo desconocido: {nombre}")
+
+    def _lanzar(self, nodo: N.NodoUDP, funcion, *args) -> None:
+        # Se marca ocupado aquí (no en el hilo) para que dos clics seguidos no lancen dos envíos
+        with self._lock_ocupados:
+            if nodo.nombre in self._ocupados:
+                raise RuntimeError(f"{nodo.nombre} ya está transmitiendo; espera a que termine")
+            self._ocupados.add(nodo.nombre)
+
+        def tarea() -> None:
+            try:
+                funcion(*args)
+            except Exception as exc:
+                self.bus.publicar({"t": time.time(), "nodo": nodo.nombre,
+                                   "evento": "RX_ERROR", "detalle": f"error al enviar: {exc}"})
+            finally:
+                with self._lock_ocupados:
+                    self._ocupados.discard(nodo.nombre)
+
+        threading.Thread(target=tarea, daemon=True).start()
+
+    def enviar_texto(self, d: Dict[str, Any]) -> None:
+        texto = str(d.get("texto", "")).strip()
+        if not texto:
+            raise ValueError("El mensaje está vacío")
+        nodo = self._nodo(d.get("desde"))
+        self._lanzar(nodo, nodo.enviar_texto, texto)
+
+    def enviar_muestra(self, d: Dict[str, Any]) -> None:
+        ruta = CARPETAS["muestras"] / Path(str(d.get("nombre", ""))).name
+        if not ruta.is_file() or ruta.stat().st_size == 0:
+            raise ValueError(f"La muestra no existe o está vacía: {ruta.name}")
+        nodo = self._nodo(d.get("desde"))
+        self._lanzar(nodo, nodo.enviar_archivo, ruta)
+
+    def enviar_subida(self, nombre: str, contenido: bytes, desde: Optional[str]) -> str:
+        if not contenido:
+            raise ValueError("Archivo vacío")
+        nombre = Path(nombre).name or "imagen.png"
+        CARPETAS["subidas"].mkdir(exist_ok=True)
+        ruta = CARPETAS["subidas"] / nombre
+        ruta.write_bytes(contenido)
+        nodo = self._nodo(desde)
+        self._lanzar(nodo, nodo.enviar_archivo, ruta)
+        return nombre
+
+
+# ================================================================== HTTP
+class Manejador(BaseHTTPRequestHandler):
+    sistema: Sistema  # se asigna en main()
+
+    def log_message(self, formato: str, *args: Any) -> None:  # silencio en consola
+        pass
+
+    # ---------------------------------------------------------- respuestas
+    def _json(self, datos: Any, codigo: int = 200) -> None:
+        cuerpo = json.dumps(datos, ensure_ascii=False).encode("utf-8")
+        self.send_response(codigo)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
+    def _archivo(self, ruta: Path) -> None:
+        if not ruta.is_file():
+            self._json({"error": "no encontrado"}, 404)
+            return
+        datos = ruta.read_bytes()
+        tipo = mimetypes.guess_type(ruta.name)[0] or "application/octet-stream"
+        if tipo.startswith("text/") or tipo == "application/javascript":
+            tipo += "; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", tipo)
+        self.send_header("Content-Length", str(len(datos)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(datos)
+
+    def _leer_json(self) -> Dict[str, Any]:
+        largo = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(largo) or b"{}")
+
+    # ---------------------------------------------------------------- GET
+    def do_GET(self) -> None:
+        ruta = urlparse(self.path).path
+        if ruta in ("/", "/index.html"):
+            self._archivo(CARPETA_WEB / "index.html")
+        elif ruta == "/api/estado":
+            self._json(self.sistema.estado())
+        elif ruta == "/api/eventos":
+            self._eventos()
+        elif ruta.startswith("/archivos/"):
+            partes = ruta.split("/")  # ['', 'archivos', carpeta, nombre]
+            if len(partes) == 4 and partes[2] in CARPETAS:
+                # .name evita salir de la carpeta (../../)
+                self._archivo(CARPETAS[partes[2]] / Path(unquote(partes[3])).name)
+            else:
+                self._json({"error": "ruta no permitida"}, 404)
+        else:
+            self._json({"error": "no encontrado"}, 404)
+
+    def _eventos(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+        q, historial = self.sistema.bus.suscribir()
+        try:
+            self.wfile.write(b"event: reinicio\ndata: {}\n\n")
+            for evt in historial:
+                self.wfile.write(f"data: {json.dumps(evt, ensure_ascii=False)}\n\n".encode("utf-8"))
+            self.wfile.flush()
+            while True:
+                try:
+                    evt = q.get(timeout=10)
+                    self.wfile.write(f"data: {json.dumps(evt, ensure_ascii=False)}\n\n".encode("utf-8"))
+                except queue.Empty:
+                    self.wfile.write(b": ping\n\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        finally:
+            self.sistema.bus.desuscribir(q)
+
+    # --------------------------------------------------------------- POST
+    def do_POST(self) -> None:
+        ruta = urlparse(self.path).path
+        s = self.sistema
+        try:
+            if ruta == "/api/canal":
+                s.actualizar_canal(self._leer_json())
+            elif ruta == "/api/errores":
+                s.actualizar_errores(self._leer_json())
+            elif ruta == "/api/destino":
+                s.cambiar_destino(self._leer_json())
+            elif ruta == "/api/enviar/texto":
+                s.enviar_texto(self._leer_json())
+            elif ruta == "/api/enviar/muestra":
+                s.enviar_muestra(self._leer_json())
+            elif ruta == "/api/enviar/archivo":
+                largo = int(self.headers.get("Content-Length") or 0)
+                if largo > MAX_SUBIDA:
+                    raise ValueError("La imagen supera 2 MB; usa una más ligera (10–60 KB es ideal)")
+                contenido = self.rfile.read(largo)
+                nombre = unquote(self.headers.get("X-Nombre", "imagen.png"))
+                s.enviar_subida(nombre, contenido, self.headers.get("X-Desde"))
+            else:
+                self._json({"error": "no encontrado"}, 404)
+                return
+        except RuntimeError as exc:
+            self._json({"error": str(exc)}, 409)
+            return
+        except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+            self._json({"error": str(exc)}, 400)
+            return
+        self._json({"ok": True, "estado": s.estado()})
+
+
+class ServidorWeb(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:
+        # El navegador cierra conexiones a cada rato (pestaña cerrada, recarga): no es un error real
+        import sys
+        if isinstance(sys.exc_info()[1], (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Interfaz web del Túnel UDP confiable")
+    parser.add_argument("--rol", choices=list(N.ROLES), help="sin --rol: simulación local (Proxy + A + B)")
+    parser.add_argument("--peer-host", default="127.0.0.1", help="IP del proxy (modo red)")
+    parser.add_argument("--peer-port", type=int, default=9000)
+    parser.add_argument("--proxy", action="store_true", help="modo red: correr también el proxy en este equipo")
+    parser.add_argument("--listen", default="0.0.0.0:9000", help="proxy: IP:puerto de escucha")
+    parser.add_argument("--nodo-a", default="127.0.0.1:9002", help="proxy: IP:puerto del nodo A")
+    parser.add_argument("--nodo-b", default="127.0.0.1:9001", help="proxy: IP:puerto del nodo B")
+    parser.add_argument("--timeout", type=float, default=1.0,
+                        help="timeout ARQ inicial (en la Mac súbelo si el proxy remoto tiene mucho retraso)")
+    parser.add_argument("--proteccion", default="ninguna",
+                        help="protección inicial: ninguna | crc | hamming | crc+hamming")
+    parser.add_argument("--web-host", default="127.0.0.1")
+    parser.add_argument("--web-port", type=int, default=8000)
+    parser.add_argument("--no-abrir", action="store_true", help="no abrir el navegador automáticamente")
+    args = parser.parse_args()
+
+    try:
+        Manejador.sistema = Sistema(args)
+    except OSError as exc:
+        N.console.print(f"[red]No se pudo abrir un puerto UDP ({exc}). ¿Hay otro proxy.py/nodo.py corriendo?[/red]")
+        raise SystemExit(1)
+
+    servidor = ServidorWeb((args.web_host, args.web_port), Manejador)
+    servidor.daemon_threads = True
+    url = f"http://{'127.0.0.1' if args.web_host == '0.0.0.0' else args.web_host}:{args.web_port}"
+    modo = "simulación local (Proxy + Nodo A + Nodo B)" if args.rol is None else f"red, rol {args.rol.upper()}"
+    N.console.print(f"[bold green]Interfaz web lista:[/bold green] {url}  [dim]({modo}; Ctrl+C para salir)[/dim]")
+    if not args.no_abrir:
+        threading.Timer(0.8, webbrowser.open, args=(url,)).start()
+    try:
+        servidor.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        servidor.server_close()
+
+
+if __name__ == "__main__":
+    main()

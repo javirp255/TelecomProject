@@ -1,0 +1,849 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Túnel UDP Confiable</title>
+<style>
+  :root {
+    --bg: #f4f6f9; --panel: #ffffff; --panel-2: #f8f9fb; --borde: #e2e6ec;
+    --texto: #18202a; --tenue: #5d6775; --acento: #2457d6; --acento-texto: #ffffff;
+    --ok: #157f3b; --aviso: #b25d06; --error: #c0262d; --violeta: #7445d6; --gris: #6b7280;
+    --sombra: 0 1px 2px rgba(16, 24, 40, .06); --radio: 10px;
+    --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1318; --panel: #171c23; --panel-2: #1c222b; --borde: #2a323d;
+      --texto: #e6eaf0; --tenue: #9aa4b2; --acento: #5b8cff; --acento-texto: #0b1020;
+      --ok: #4ccf7f; --aviso: #f0a64a; --error: #ff6b6b; --violeta: #a98bff; --gris: #9aa4b2;
+      --sombra: none;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--texto);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  h1 { font-size: 19px; margin: 0; letter-spacing: -.01em; }
+  h2 { font-size: 13px; margin: 0 0 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--tenue); }
+  .envoltura { max-width: 1320px; margin: 0 auto; padding: 16px; }
+  .oculto { display: none !important; }
+
+  /* cabecera */
+  header { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+          background: var(--panel); border: 1px solid var(--borde); font-size: 12px; color: var(--tenue); }
+  .punto { width: 8px; height: 8px; border-radius: 50%; background: var(--gris); }
+  .punto.vivo { background: var(--ok); } .punto.caido { background: var(--error); }
+  .segmentado { display: inline-flex; background: var(--panel); border: 1px solid var(--borde); border-radius: 8px; padding: 3px; }
+  .segmentado button { border: 0; background: transparent; padding: 6px 14px; border-radius: 6px; cursor: pointer; color: var(--tenue); }
+  .segmentado button[aria-pressed="true"] { background: var(--acento); color: var(--acento-texto); }
+
+  /* tarjetas */
+  .card { background: var(--panel); border: 1px solid var(--borde); border-radius: var(--radio); padding: 16px; box-shadow: var(--sombra); min-width: 0; }
+  .grilla { display: grid; gap: 14px; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+  .columna { display: grid; gap: 14px; min-width: 0; }
+  @media (max-width: 1100px) { .grilla { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 740px) { .grilla { grid-template-columns: minmax(0, 1fr); } }
+  body[data-rol="receptor"] .solo-emisor { display: none; }
+  body[data-rol="receptor"] #col-resultado { order: -1; }
+
+  /* topología */
+  .topologia { display: flex; align-items: stretch; gap: 10px; margin-bottom: 14px; overflow-x: auto; }
+  .equipo { flex: 1 1 0; min-width: 140px; border: 1px solid var(--borde); border-radius: 8px; padding: 10px 12px; background: var(--panel-2); }
+  .equipo .nombre { font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .equipo .det { font-family: var(--mono); font-size: 12px; color: var(--tenue); }
+  .equipo.emisor { border-color: var(--acento); box-shadow: inset 3px 0 0 var(--acento); }
+  .equipo.receptor { border-color: var(--ok); box-shadow: inset 3px 0 0 var(--ok); }
+  .equipo.remoto { border-style: dashed; }
+  .flecha { align-self: center; color: var(--tenue); font-size: 18px; flex: 0 0 auto; }
+  .etq { font-size: 11px; padding: 1px 6px; border-radius: 4px; font-weight: 600; }
+  .etq.tx { background: color-mix(in srgb, var(--acento) 16%, transparent); color: var(--acento); }
+  .etq.rx { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
+
+  /* formularios */
+  .campo { display: grid; gap: 5px; margin-bottom: 14px; }
+  .campo > label { font-size: 13px; color: var(--tenue); display: flex; justify-content: space-between; gap: 8px; }
+  .valor { font-family: var(--mono); color: var(--texto); font-weight: 600; }
+  input[type="range"] { width: 100%; accent-color: var(--acento); }
+  input[type="text"], input[type="number"], select, textarea {
+    width: 100%; background: var(--panel-2); border: 1px solid var(--borde); border-radius: 7px; padding: 8px 10px; }
+  textarea { min-height: 70px; resize: vertical; }
+  input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible { outline: 2px solid var(--acento); outline-offset: 1px; }
+  .boton { border: 1px solid var(--borde); background: var(--panel-2); padding: 8px 13px; border-radius: 7px; cursor: pointer; }
+  .boton:hover { border-color: var(--acento); }
+  .boton.primario { background: var(--acento); color: var(--acento-texto); border-color: var(--acento); font-weight: 600; }
+  .boton:disabled { opacity: .5; cursor: not-allowed; }
+  .boton.activo { border-color: var(--acento); color: var(--acento); font-weight: 600; }
+  .boton.chico { padding: 5px 10px; font-size: 13px; }
+  .fila { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .pestanas { display: flex; gap: 4px; margin-bottom: 12px; border-bottom: 1px solid var(--borde); }
+  .pestanas button { border: 0; background: none; padding: 6px 10px; cursor: pointer; color: var(--tenue); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  .pestanas button[aria-selected="true"] { color: var(--texto); border-bottom-color: var(--acento); font-weight: 600; }
+  .nota { font-size: 12.5px; color: var(--tenue); margin: 6px 0 0; }
+  .aviso-caja { font-size: 13px; padding: 9px 11px; border-radius: 7px; background: color-mix(in srgb, var(--aviso) 12%, transparent); color: var(--aviso); }
+  .interruptor { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px;
+                 border: 1px solid var(--borde); border-radius: 8px; background: var(--panel-2); margin-bottom: 8px; cursor: pointer; }
+  .interruptor input { width: 20px; height: 20px; accent-color: var(--acento); flex: 0 0 auto; }
+  .interruptor small { color: var(--tenue); display: block; font-size: 12px; }
+  .escenarios { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 16px; }
+  @media (max-width: 420px) { .escenarios { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .subtitulo { font-size: 13px; font-weight: 600; margin: 18px 0 10px; padding-top: 14px; border-top: 1px solid var(--borde); }
+  .dos { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .vista-previa { max-width: 100%; max-height: 150px; border-radius: 6px; border: 1px solid var(--borde); display: block; margin-top: 8px; }
+  .metricas { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 12px; }
+  .metrica { background: var(--panel-2); border: 1px solid var(--borde); border-radius: 7px; padding: 6px 8px; }
+  .metrica b { display: block; font-size: 16px; font-variant-numeric: tabular-nums; }
+  .metrica span { font-size: 11.5px; color: var(--tenue); }
+
+  /* resultado */
+  .resultado-vacio { color: var(--tenue); font-size: 14px; padding: 22px; text-align: center; border: 1px dashed var(--borde); border-radius: 8px; }
+  .texto-rx { background: var(--panel-2); border: 1px solid var(--borde); border-radius: 8px; padding: 14px;
+              white-space: pre-wrap; word-break: break-word; font-size: 18px; font-weight: 600; margin: 0; }
+  .comparar { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .comparar.uno { grid-template-columns: 1fr; }
+  .comparar figure { margin: 0; }
+  .comparar img { width: 100%; border-radius: 6px; border: 1px solid var(--borde); background: var(--panel-2); }
+  .comparar figcaption { font-size: 12.5px; color: var(--tenue); margin-top: 4px; }
+
+  /* monitor */
+  .monitor { margin-top: 14px; }
+  .contadores { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+  @media (max-width: 760px) { .contadores { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 460px) { .contadores { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .k-dan b { color: var(--error); }
+
+  /* protección */
+  .modos { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+  .modo { text-align: left; border: 1px solid var(--borde); background: var(--panel-2); border-radius: 8px; padding: 9px 11px; cursor: pointer; }
+  .modo b { display: block; font-size: 14px; }
+  .modo span { font-size: 12px; color: var(--tenue); }
+  .modo:hover { border-color: var(--acento); }
+  .modo[aria-checked="true"] { border-color: var(--ok); box-shadow: inset 0 0 0 1px var(--ok); background: color-mix(in srgb, var(--ok) 8%, var(--panel-2)); }
+  .modo.sin[aria-checked="true"] { border-color: var(--error); box-shadow: inset 0 0 0 1px var(--error); background: color-mix(in srgb, var(--error) 8%, var(--panel-2)); }
+  .explica { font-size: 13px; padding: 10px 12px; border-radius: 8px; border-left: 3px solid var(--ok); background: var(--panel-2); }
+  .explica.sin { border-left-color: var(--error); }
+  #punto-prot.si { background: var(--ok); } #punto-prot.no { background: var(--error); }
+
+  /* comparación con el original */
+  .veredicto { font-weight: 600; margin: 10px 0 0; }
+  .veredicto.ok { color: var(--ok); } .veredicto.mal { color: var(--error); }
+  mark.dano { background: color-mix(in srgb, var(--error) 30%, transparent); color: var(--error); border-radius: 2px; padding: 0 1px; }
+  .comparar.tres { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .comparar img { image-rendering: pixelated; }
+  .log li.dano .ic { color: var(--error); }
+  .log li.dano { background: color-mix(in srgb, var(--error) 7%, transparent); }
+  .contador { border: 1px solid var(--borde); border-radius: 8px; padding: 10px 12px; background: var(--panel-2); }
+  .contador b { display: block; font-size: 26px; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .contador span { font-size: 13px; color: var(--tenue); }
+  .k-env b { color: var(--acento); } .k-corr b { color: var(--violeta); }
+  .k-rtx b { color: var(--aviso); } .k-perd b { color: var(--gris); }
+  .progreso { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; font-size: 13px; color: var(--tenue); flex-wrap: wrap; }
+  .barra { flex: 1 1 200px; height: 10px; border-radius: 99px; background: var(--panel-2); border: 1px solid var(--borde); overflow: hidden; }
+  .barra > div { height: 100%; width: 0; background: var(--acento); transition: width .2s; }
+  .barra.fin > div { background: var(--ok); } .barra.mal > div { background: var(--error); }
+  .cabecera-log { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .log { list-style: none; margin: 0; padding: 0; max-height: 380px; overflow: auto; border: 1px solid var(--borde); border-radius: 8px; }
+  .log li { display: flex; gap: 10px; align-items: baseline; padding: 7px 12px; border-bottom: 1px solid var(--borde); }
+  .log li:last-child { border-bottom: 0; }
+  .log .ic { width: 18px; text-align: center; font-weight: 700; flex: 0 0 auto; }
+  .log .quien { font-size: 12px; color: var(--tenue); flex: 0 0 auto; min-width: 54px; }
+  .log li.ok .ic { color: var(--ok); } .log li.corr .ic { color: var(--violeta); }
+  .log li.error .ic { color: var(--error); } .log li.rtx .ic { color: var(--aviso); }
+  .log li.perd .ic, .log li.info .ic { color: var(--gris); }
+  .log li.fin { background: color-mix(in srgb, var(--ok) 9%, transparent); font-weight: 600; }
+  .log li.fin.mal { background: color-mix(in srgb, var(--error) 9%, transparent); }
+  .log li.inicio { background: color-mix(in srgb, var(--acento) 7%, transparent); }
+  .log li.nueva { animation: destello 1s ease-out; }
+  @keyframes destello { from { background: color-mix(in srgb, var(--acento) 16%, transparent); } }
+  .log-vacio { padding: 18px; text-align: center; color: var(--tenue); }
+
+  .toast { position: fixed; right: 16px; bottom: 16px; max-width: min(420px, calc(100vw - 32px)); background: var(--texto); color: var(--bg);
+           padding: 10px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transform: translateY(8px); transition: .2s; pointer-events: none; z-index: 10; }
+  .toast.ver { opacity: 1; transform: none; }
+  .toast.error { background: var(--error); color: #fff; }
+</style>
+</head>
+<body data-rol="emisor">
+<div class="envoltura">
+
+  <header>
+    <h1>Túnel de Transmisión Confiable sobre UDP</h1>
+    <div class="chips">
+      <span class="chip" id="chip-modo">—</span>
+      <span class="chip" id="chip-prot"><span class="punto" id="punto-prot"></span><span id="txt-prot">—</span></span>
+      <span class="chip"><span class="punto" id="punto-conexion"></span><span id="txt-conexion">conectando…</span></span>
+      <div class="segmentado" role="group" aria-label="Rol">
+        <button type="button" data-rol="emisor" aria-pressed="true">Emisor</button>
+        <button type="button" data-rol="receptor" aria-pressed="false">Receptor</button>
+      </div>
+    </div>
+  </header>
+
+  <section class="card topologia" id="topologia" aria-label="Topología"></section>
+
+  <main class="grilla">
+    <!-- Columna 1: enviar + errores -->
+    <div class="columna">
+      <section class="card solo-emisor">
+        <h2>Enviar</h2>
+        <div class="campo" id="campo-sentido">
+          <label for="sel-sentido">Sentido</label>
+          <select id="sel-sentido"></select>
+        </div>
+        <div class="campo oculto" id="campo-destino">
+          <label for="inp-destino">IP del proxy (cable o Wi-Fi)</label>
+          <div class="fila">
+            <input type="text" id="inp-destino" placeholder="192.168.50.2" style="flex:1">
+            <button class="boton" type="button" id="btn-destino">Aplicar</button>
+          </div>
+        </div>
+
+        <div class="pestanas" role="tablist">
+          <button type="button" role="tab" aria-selected="true" data-pestana="texto">Texto</button>
+          <button type="button" role="tab" aria-selected="false" data-pestana="imagen">Imagen</button>
+        </div>
+        <div data-panel="texto">
+          <div class="campo">
+            <label for="txt-mensaje">Mensaje</label>
+            <textarea id="txt-mensaje" maxlength="2000">HOLA MUNDO DESDE EL TUNEL UDP</textarea>
+          </div>
+          <button class="boton primario" type="button" id="btn-texto">Enviar texto</button>
+        </div>
+        <div data-panel="imagen" class="oculto">
+          <div class="campo" id="campo-muestra">
+            <label for="sel-muestra">Imagen de muestras/</label>
+            <select id="sel-muestra"></select>
+          </div>
+          <div class="campo">
+            <label for="inp-archivo">Subir imagen</label>
+            <input type="file" id="inp-archivo" accept="image/*">
+          </div>
+          <p class="nota">Se reduce a 128 px y se envía como BMP sin compresión: así cada bit dañado se ve como un píxel cambiado.</p>
+          <div id="info-imagen" class="nota"></div>
+          <img id="previa-original" class="vista-previa oculto" alt="Imagen a enviar">
+          <div style="margin-top:12px"><button class="boton primario" type="button" id="btn-imagen">Enviar imagen</button></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Protección contra errores</h2>
+        <div class="modos" id="modos-proteccion" role="radiogroup" aria-label="Protección contra errores"></div>
+        <div class="explica" id="explica-proteccion"></div>
+      </section>
+    </div>
+
+    <!-- Columna 2: canal -->
+    <div class="columna">
+      <section class="card">
+        <h2>Canal ruidoso</h2>
+        <div id="canal-remoto" class="aviso-caja oculto"></div>
+        <fieldset id="canal-controles" style="border:0;padding:0;margin:0;min-width:0">
+          <div class="escenarios" aria-label="Escenarios">
+            <button class="boton chico" type="button" data-preset="limpio">Limpio</button>
+            <button class="boton chico" type="button" data-preset="bit1">1 bit</button>
+            <button class="boton chico" type="button" data-preset="bit3">3 bits</button>
+            <button class="boton chico" type="button" data-preset="perdida">Pérdida</button>
+          </div>
+          <div class="campo"><label for="c-bits">Ruido (bits dañados por trama) <span class="valor" id="v-bits"></span></label>
+            <input type="range" id="c-bits" min="0" max="8" step="1"></div>
+          <p class="nota" style="margin:-8px 0 12px">El ruido afecta a la mitad de las tramas.</p>
+          <div class="campo"><label for="c-perdida">Pérdida de paquetes <span class="valor" id="v-perdida"></span></label>
+            <input type="range" id="c-perdida" min="0" max="60" step="5"></div>
+          <div class="campo"><label for="c-retardo">Retraso <span class="valor" id="v-retardo"></span></label>
+            <input type="range" id="c-retardo" min="0" max="1000" step="50"></div>
+
+          <div class="subtitulo">Perfil del canal</div>
+          <div class="campo"><label for="c-medio">Medio de transmisión</label><select id="c-medio"></select></div>
+          <div class="dos">
+            <div class="campo"><label for="c-sentido">Sentido</label><select id="c-sentido"></select></div>
+            <div class="campo"><label for="c-sincronia">Sincronía</label><select id="c-sincronia"></select></div>
+          </div>
+          <p class="nota" id="ayuda-perfil"></p>
+          <div class="metricas" id="stats-proxy"></div>
+        </fieldset>
+      </section>
+    </div>
+
+    <!-- Columna 3: resultado -->
+    <div class="columna" id="col-resultado">
+      <section class="card">
+        <h2>Lo que llegó</h2>
+        <div id="resultado"><div class="resultado-vacio">Todavía no llega nada. Envía un texto o una imagen.</div></div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Monitor -->
+  <section class="card monitor" aria-label="Monitor">
+    <h2>Monitor</h2>
+    <div class="contadores">
+      <div class="contador k-env"><b id="k-env">0</b><span>Enviadas</span></div>
+      <div class="contador k-corr"><b id="k-corr">0</b><span>Corregidas</span></div>
+      <div class="contador k-rtx"><b id="k-rtx">0</b><span>Retransmitidas</span></div>
+      <div class="contador k-perd"><b id="k-perd">0</b><span>Perdidas</span></div>
+      <div class="contador k-dan"><b id="k-dan">0</b><span>Llegaron dañadas</span></div>
+    </div>
+    <div class="progreso">
+      <span id="txt-progreso">Esperando un envío</span>
+      <div class="barra" id="barra"><div></div></div>
+      <span id="pct-progreso" class="valor"></span>
+    </div>
+    <div class="cabecera-log">
+      <span class="nota" style="margin:0">Lo más reciente arriba</span>
+      <button class="boton chico" type="button" id="btn-limpiar">Limpiar</button>
+    </div>
+    <ul class="log" id="log"><li class="log-vacio">Sin actividad todavía.</li></ul>
+  </section>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => Array.from(document.querySelectorAll(s));
+let ESTADO = null;
+// Originales enviados desde este navegador, por id de transferencia, para comparar al llegar
+let porEnviar = null;      // { nodo, tipo: "texto"|"imagen", texto | url, nombre }
+const originales = {};     // id_tx -> porEnviar
+const MAX_LINEAS = 300;
+
+// ---------------------------------------------------------------- utilidades
+function toast(msg, error = false) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.className = "toast ver" + (error ? " error" : "");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => (t.className = "toast"), 3000);
+}
+async function api(ruta, cuerpo, extra = {}) {
+  const op = cuerpo === undefined ? {} : {
+    method: "POST",
+    headers: extra.headers || { "Content-Type": "application/json" },
+    body: extra.crudo ? cuerpo : JSON.stringify(cuerpo),
+  };
+  const r = await fetch(ruta, op);
+  const datos = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(datos.error || `Error ${r.status}`);
+  return datos;
+}
+function el(tag, props = {}, ...hijos) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "class") e.className = v; else if (k === "text") e.textContent = v; else e.setAttribute(k, v);
+  }
+  for (const h of hijos) if (h != null) e.append(h);
+  return e;
+}
+const kb = (n) => n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`;
+const nombreCorto = (n) => (n || "").replace("Nodo-", "Nodo ");
+let rebote;
+const debounce = (fn, ms = 200) => { clearTimeout(rebote); rebote = setTimeout(fn, ms); };
+
+// ---------------------------------------------------------------- rol
+function ponerRol(rol) {
+  document.body.dataset.rol = rol;
+  $$(".segmentado button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.rol === rol)));
+  try { localStorage.setItem("rol", rol); } catch (e) {}
+  pintarTopologia();
+}
+$$(".segmentado button").forEach(b => b.addEventListener("click", () => ponerRol(b.dataset.rol)));
+
+// ---------------------------------------------------------------- estado
+const emisorActual = () => !ESTADO ? null : ESTADO.modo === "local" ? ($("#sel-sentido").value || "Nodo-A") : ESTADO.nodos[0].nombre;
+
+function pintarTopologia() {
+  if (!ESTADO) return;
+  const caja = $("#topologia");
+  caja.replaceChildren();
+  const em = emisorActual();
+  const tarjeta = (nombre, linea, clase = "", etq = null) =>
+    el("div", { class: `equipo ${clase}` }, el("div", { class: "nombre" }, nombre, etq), el("div", { class: "det", text: linea }));
+  const tx = () => el("span", { class: "etq tx", text: "EMISOR" });
+  const rx = () => el("span", { class: "etq rx", text: "RECEPTOR" });
+  const flecha = () => el("div", { class: "flecha", text: "⇄" });
+
+  if (ESTADO.modo === "local") {
+    const [a, b] = ESTADO.nodos;
+    const t = (n) => tarjeta(nombreCorto(n.nombre), `UDP ${n.escucha}`, n.nombre === em ? "emisor" : "receptor", n.nombre === em ? tx() : rx());
+    caja.append(t(a), flecha(), tarjeta("Canal ruidoso", perfilLegible(ESTADO.proxy.cfg)), flecha(), t(b));
+  } else {
+    const n = ESTADO.nodos[0];
+    const soyEmisor = document.body.dataset.rol === "emisor";
+    const otro = n.nombre === "Nodo-A" ? "Nodo B" : "Nodo A";
+    caja.append(
+      tarjeta(`${nombreCorto(n.nombre)} (este equipo)`, `UDP ${n.escucha}`, soyEmisor ? "emisor" : "receptor", soyEmisor ? tx() : rx()),
+      flecha(),
+      ESTADO.proxy ? tarjeta("Canal ruidoso (este equipo)", perfilLegible(ESTADO.proxy.cfg))
+                   : tarjeta("Canal ruidoso (otro equipo)", `UDP ${ESTADO.proxy_remoto}`, "remoto"),
+      flecha(),
+      tarjeta(`${otro} (otro equipo)`, "", "remoto"));
+  }
+}
+
+function aplicarEstado(estado, forzar = false) {
+  ESTADO = estado;
+  $("#chip-modo").textContent = estado.modo === "local" ? "Simulación en este equipo" : `En red · ${nombreCorto(estado.nodos[0].nombre)}`;
+
+  // envío
+  if (estado.modo === "local") {
+    if (!$("#sel-sentido").options.length) {
+      $("#sel-sentido").append(el("option", { value: "Nodo-A", text: "Nodo A → Nodo B" }), el("option", { value: "Nodo-B", text: "Nodo B → Nodo A" }));
+    }
+  } else {
+    $("#campo-sentido").classList.add("oculto");
+    $("#campo-destino").classList.remove("oculto");
+    if (forzar) $("#inp-destino").value = estado.nodos[0].destino.split(":")[0];
+  }
+  $("#campo-muestra").classList.toggle("oculto", !estado.muestras.length);
+  if (forzar || $("#sel-muestra").options.length !== estado.muestras.length + 1) {
+    $("#sel-muestra").replaceChildren(el("option", { value: "", text: "(elegir)" }), ...estado.muestras.map(m => el("option", { value: m, text: m })));
+  }
+  const em = estado.nodos.find(n => n.nombre === emisorActual()) || estado.nodos[0];
+  ["#btn-texto", "#btn-imagen"].forEach(s => $(s).disabled = em.ocupado);
+
+  pintarProteccion(estado, em);
+
+  // canal
+  const p = estado.proxy;
+  $("#canal-controles").disabled = !p;
+  $("#canal-remoto").classList.toggle("oculto", !!p);
+  if (!p) {
+    $("#canal-remoto").textContent = `El canal ruidoso corre en el otro equipo. El ruido se controla desde allá.`;
+  } else {
+    if (forzar) pintarCanal(p.cfg);
+    const s = p.stats;
+    $("#stats-proxy").replaceChildren(...[["recibidos", "pasaron por el canal"], ["alterados", "con ruido"], ["descartados", "perdidos"]]
+      .map(([k, t]) => el("div", { class: "metrica" }, el("b", { text: String(s[k] ?? 0) }), el("span", { text: t }))));
+  }
+  pintarTopologia();
+}
+
+const NOMBRE_MEDIO = { par_trenzado: "Par trenzado", coaxial: "Coaxial", fibra_optica: "Fibra óptica",
+  satelite: "Satélite", estacion_terrena: "Estación terrena", infrarrojo: "Infrarrojo" };
+const AYUDA_SENTIDO = {
+  "Simplex": "Simplex: solo viaja de A a B, así que las confirmaciones no pueden volver y el ARQ falla.",
+  "Half-Duplex": "Half-Duplex: ambos sentidos, pero uno a la vez.",
+  "Full-Duplex": "Full-Duplex: ambos sentidos al mismo tiempo.",
+};
+const AYUDA_SINCRONIA = {
+  "Asíncrono": "Asíncrono: cada byte lleva bits de arranque y parada (más lento).",
+  "Síncrono": "Síncrono: bloques continuos sin bits extra.",
+  "Isócrono": "Isócrono: intervalos constantes, sin variación de retraso.",
+};
+const perfilLegible = (c) => `${NOMBRE_MEDIO[c.medio] || c.medio} · ${c.sentido} · ${c.sincronia}`;
+
+function pintarCanal(c) {
+  const poner = (id, v) => { if (document.activeElement !== $(id)) $(id).value = v; };
+  poner("#c-bits", c.bits_error);
+  poner("#c-perdida", Math.round(c.prob_perdida * 100));
+  poner("#c-retardo", Math.round(c.retardo_fijo * 1000));
+  const op = ESTADO.opciones;
+  if (!$("#c-medio").options.length) {
+    const grupo = (etq, guiado) => el("optgroup", { label: etq }, ...Object.entries(op.medios)
+      .filter(([, v]) => v.guiado === guiado)
+      .map(([k, v]) => el("option", { value: k, text: `${NOMBRE_MEDIO[k] || k} (${v.latencia_ms.toFixed(0)} ms)` })));
+    $("#c-medio").append(grupo("Guiado", true), grupo("No guiado", false));
+    $("#c-sentido").append(...op.sentidos.map(s => el("option", { value: s, text: s })));
+    $("#c-sincronia").append(...op.sincronias.map(s => el("option", { value: s, text: s })));
+  }
+  $("#c-medio").value = c.medio;
+  $("#c-sentido").value = c.sentido;
+  $("#c-sincronia").value = c.sincronia;
+  $("#ayuda-perfil").textContent = `${AYUDA_SENTIDO[c.sentido] || ""} ${AYUDA_SINCRONIA[c.sincronia] || ""}`;
+  etiquetasCanal();
+}
+function etiquetasCanal() {
+  const b = +$("#c-bits").value;
+  $("#v-bits").textContent = b === 0 ? "sin ruido" : `${b} bit${b > 1 ? "s" : ""}`;
+  $("#v-perdida").textContent = `${$("#c-perdida").value} %`;
+  $("#v-retardo").textContent = `${$("#c-retardo").value} ms`;
+  // marcar el escenario que coincide
+  const actual = { bits_error: b, prob_perdida: $("#c-perdida").value / 100, retardo_fijo: $("#c-retardo").value / 1000 };
+  $$("[data-preset]").forEach(btn => {
+    const p = ESCENARIOS[btn.dataset.preset];
+    btn.classList.toggle("activo", Object.keys(actual).every(k => Math.abs(actual[k] - p[k]) < 1e-6));
+  });
+}
+async function refrescar(forzar = false) {
+  try { aplicarEstado(await api("/api/estado"), forzar); } catch (e) {}
+}
+
+// ---------------------------------------------------------------- canal
+const ESCENARIOS = {
+  limpio:  { bits_error: 0, prob_perdida: 0,   retardo_fijo: 0 },
+  bit1:    { bits_error: 1, prob_perdida: 0,   retardo_fijo: 0 },
+  bit3:    { bits_error: 3, prob_perdida: 0,   retardo_fijo: 0 },
+  perdida: { bits_error: 0, prob_perdida: 0.3, retardo_fijo: 0 },
+};
+// Lo que no se muestra en la web queda siempre en valores neutros
+const CANAL_OCULTO = { activo: true, jitter_max: 0, reordenar_prob: 0 };
+async function enviarCanal(datos, forzar = false) {
+  try { aplicarEstado((await api("/api/canal", { ...CANAL_OCULTO, ...datos })).estado, forzar); }
+  catch (e) { toast(e.message, true); }
+}
+const leerCanal = () => ({ bits_error: +$("#c-bits").value, prob_perdida: $("#c-perdida").value / 100, retardo_fijo: $("#c-retardo").value / 1000 });
+["#c-bits", "#c-perdida", "#c-retardo"].forEach(id =>
+  $(id).addEventListener("input", () => { etiquetasCanal(); debounce(() => enviarCanal(leerCanal())); }));
+$$("[data-preset]").forEach(b => b.addEventListener("click", () => enviarCanal(ESCENARIOS[b.dataset.preset], true)));
+[["#c-medio", "medio"], ["#c-sentido", "sentido"], ["#c-sincronia", "sincronia"]].forEach(([id, clave]) =>
+  $(id).addEventListener("change", () => enviarCanal({ [clave]: $(id).value }, true)));
+
+// ---------------------------------------------------------------- protección
+// Cada modo = detectores + Hamming sí/no. VRC y LRC se agregan solos cuando errores.py los tenga.
+function modosDisponibles(estado) {
+  const modos = [
+    { id: "ninguna", det: [], ham: false, titulo: "Sin protección", sub: "solo ruido" },
+    { id: "crc", det: ["crc"], ham: false, titulo: "CRC", sub: "detecta y reenvía" },
+    { id: "hamming", det: [], ham: true, titulo: "Hamming", sub: "corrige 1 bit" },
+    { id: "crc+hamming", det: ["crc"], ham: true, titulo: "CRC + Hamming", sub: "corrige y reenvía" },
+  ];
+  for (const d of estado.detectores_disponibles.filter(d => d !== "crc")) {
+    modos.push({ id: d, det: [d], ham: false, titulo: d.toUpperCase(), sub: "detecta y reenvía" },
+               { id: `${d}+hamming`, det: [d], ham: true, titulo: `${d.toUpperCase()} + Hamming`, sub: "corrige y reenvía" });
+  }
+  return modos;
+}
+const idModo = (det, ham) => [...det].sort().join("+") + (ham ? (det.length ? "+hamming" : "hamming") : "") || "ninguna";
+
+function explicacion(m) {
+  if (!m.det.length && !m.ham) return "Los datos dañados llegan tal cual y se muestran así. El ARQ solo reenvía lo que se pierde: no tiene cómo saber si algo llegó dañado.";
+  if (!m.det.length) return "Hamming corrige 1 bit dañado por trama sin reenviar. Con 2 o más bits se equivoca y la trama pasa dañada, porque nadie lo revisa.";
+  const d = m.det.map(x => x.toUpperCase()).join("/");
+  if (!m.ham) return `${d} detecta las tramas dañadas y el receptor pide reenvío (NACK). No corrige: cada error cuesta una retransmisión.`;
+  return `Hamming corrige 1 bit sin reenviar. Si el daño es mayor, ${d} lo detecta y se pide reenvío. El mensaje siempre llega intacto.`;
+}
+
+function pintarProteccion(estado, nodo) {
+  const modos = modosDisponibles(estado);
+  const actual = idModo(nodo.detectores, nodo.hamming);
+  const caja = $("#modos-proteccion");
+  if (caja.children.length !== modos.length) {
+    caja.replaceChildren(...modos.map(m => {
+      const b = el("button", { type: "button", role: "radio", class: "modo" + (m.id === "ninguna" ? " sin" : ""), "data-modo": m.id },
+        el("b", { text: m.titulo }), el("span", { text: m.sub }));
+      b.addEventListener("click", () => elegirProteccion(m));
+      return b;
+    }));
+  }
+  $$("[data-modo]").forEach(b => b.setAttribute("aria-checked", String(b.dataset.modo === actual)));
+  const m = modos.find(x => x.id === actual) || modos[0];
+  const sin = !m.det.length && !m.ham;
+  $("#explica-proteccion").textContent = explicacion(m);
+  $("#explica-proteccion").className = "explica" + (sin ? " sin" : "");
+  $("#txt-prot").textContent = `Protección: ${m.titulo}`;
+  $("#punto-prot").className = "punto " + (sin ? "no" : "si");
+}
+
+async function elegirProteccion(m) {
+  try { aplicarEstado((await api("/api/errores", { detectores: m.det, hamming: m.ham })).estado); }
+  catch (e) { toast(e.message, true); }
+}
+
+// ---------------------------------------------------------------- envío
+$$(".pestanas button").forEach(b => b.addEventListener("click", () => {
+  $$(".pestanas button").forEach(x => x.setAttribute("aria-selected", String(x === b)));
+  $$("[data-panel]").forEach(p => p.classList.toggle("oculto", p.dataset.panel !== b.dataset.pestana));
+}));
+$("#sel-sentido").addEventListener("change", () => { pintarTopologia(); refrescar(); });
+$("#btn-texto").addEventListener("click", async () => {
+  const texto = $("#txt-mensaje").value;
+  porEnviar = { nodo: emisorActual(), tipo: "texto", texto: texto.trim() };
+  try { await api("/api/enviar/texto", { texto, desde: emisorActual() }); }
+  catch (e) { porEnviar = null; toast(e.message, true); }
+});
+
+// ---- imágenes: se convierten a BMP (sin compresión) para que el daño se vea píxel a píxel
+const LADO_MAX = 128;
+let imagenLista = null;  // { blob, url, nombre }
+
+function canvasABMP(canvas) {
+  const w = canvas.width, h = canvas.height;
+  const px = canvas.getContext("2d").getImageData(0, 0, w, h).data;
+  const fila = Math.ceil((w * 3) / 4) * 4;  // cada fila se rellena a múltiplo de 4 bytes
+  const buf = new ArrayBuffer(54 + fila * h);
+  const v = new DataView(buf);
+  v.setUint8(0, 0x42); v.setUint8(1, 0x4d);              // "BM"
+  v.setUint32(2, buf.byteLength, true); v.setUint32(10, 54, true);
+  v.setUint32(14, 40, true); v.setInt32(18, w, true); v.setInt32(22, h, true);
+  v.setUint16(26, 1, true); v.setUint16(28, 24, true);   // 1 plano, 24 bits por píxel
+  v.setUint32(34, fila * h, true); v.setInt32(38, 2835, true); v.setInt32(42, 2835, true);
+  const bytes = new Uint8Array(buf);
+  for (let y = 0; y < h; y++) {                          // BMP guarda las filas de abajo hacia arriba
+    let o = 54 + (h - 1 - y) * fila;
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      bytes[o++] = px[i + 2]; bytes[o++] = px[i + 1]; bytes[o++] = px[i];  // B, G, R
+    }
+  }
+  return new Blob([buf], { type: "image/bmp" });
+}
+
+async function prepararImagen(blob, nombre) {
+  const bmp = await createImageBitmap(blob);
+  const escala = Math.min(1, LADO_MAX / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(bmp.width * escala));
+  c.height = Math.max(1, Math.round(bmp.height * escala));
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  const salida = canvasABMP(c);
+  const nombreBmp = nombre.replace(/\.[^.]+$/, "") + ".bmp";
+  imagenLista = { blob: salida, url: URL.createObjectURL(salida), nombre: nombreBmp };
+  $("#previa-original").src = imagenLista.url;
+  $("#previa-original").classList.remove("oculto");
+  const tramas = Math.ceil(Math.ceil(salida.size / 3) * 4 / 256) + 1;
+  $("#info-imagen").textContent = `${nombreBmp} · ${c.width}×${c.height} px · ${kb(salida.size)} · ${tramas} tramas`;
+}
+
+$("#sel-muestra").addEventListener("change", async () => {
+  const n = $("#sel-muestra").value;
+  $("#inp-archivo").value = "";
+  if (!n) return;
+  try { await prepararImagen(await (await fetch(`/archivos/muestras/${encodeURIComponent(n)}`)).blob(), n); }
+  catch (e) { toast("No se pudo leer esa imagen", true); }
+});
+$("#inp-archivo").addEventListener("change", async () => {
+  const f = $("#inp-archivo").files[0];
+  if (!f) return;
+  $("#sel-muestra").value = "";
+  try { await prepararImagen(f, f.name); }
+  catch (e) { toast("Ese archivo no parece una imagen", true); }
+});
+$("#btn-imagen").addEventListener("click", async () => {
+  if (!imagenLista) { toast("Primero elige o sube una imagen", true); return; }
+  porEnviar = { nodo: emisorActual(), tipo: "imagen", url: imagenLista.url, nombre: imagenLista.nombre };
+  try {
+    await api("/api/enviar/archivo", await imagenLista.blob.arrayBuffer(), { crudo: true, headers: {
+      "Content-Type": "application/octet-stream", "X-Nombre": encodeURIComponent(imagenLista.nombre), "X-Desde": emisorActual() } });
+  } catch (e) { porEnviar = null; toast(e.message, true); }
+});
+$("#btn-destino").addEventListener("click", async () => {
+  try { aplicarEstado((await api("/api/destino", { host: $("#inp-destino").value })).estado); toast("Destino actualizado"); }
+  catch (e) { toast(e.message, true); }
+});
+
+// ---------------------------------------------------------------- monitor
+const K = { env: 0, corr: 0, rtx: 0, perd: 0, dan: 0 };
+let ruidoPorSeq = {};  // bits dañados por el proxy en cada trama (para explicar el rechazo)
+function pintarContadores() { for (const k in K) $("#k-" + k).textContent = K[k]; }
+function reiniciarMonitor() {
+  for (const k in K) K[k] = 0;
+  ruidoPorSeq = {};
+  pintarContadores();
+  $("#log").replaceChildren(el("li", { class: "log-vacio", text: "Sin actividad todavía." }));
+}
+$("#btn-limpiar").addEventListener("click", reiniciarMonitor);
+
+const nombreTrama = (e) => e.tipo === "EOF" ? "Trama final" : `Trama ${e.seq}`;
+const bitsTxt = (n) => `${n} bit${n > 1 ? "s" : ""} dañado${n > 1 ? "s" : ""}`;
+
+// Convierte cada evento técnico en una frase corta (o null si no se muestra)
+function frase(e) {
+  switch (e.evento) {
+    case "TX_INICIO":
+      return ["inicio", "▶", `Empieza el envío: ${e.total} tramas`];
+    case "RX": {
+      const bits = e.bitsRuido;
+      const n = nombreTrama(e);
+      if (e.danada) {
+        if (e.resultado === "corregida") return ["dano", "⚠", `${n}: ${bitsTxt(bits)} → Hamming no alcanza, la "corrigió" mal y pasó dañada`];
+        if (e.hamming) return ["dano", "⚠", `${n}: ${bitsTxt(bits)} → Hamming no lo notó y pasó dañada`];
+        return ["dano", "⚠", `${n}: ${bitsTxt(bits)} → llegó así; sin protección nadie lo nota`];
+      }
+      if (e.resultado === "ok") return ["ok", "✔", e.verificada ? `${n} llegó bien` : `${n} llegó`];
+      if (e.resultado === "corregida") return ["corr", "✎", `${n}: ${bitsTxt(bits || 1)} → Hamming lo corrigió`];
+      if (e.resultado === "rechazada") {
+        const quien = (e.detalle.match(/FALLÓ ([A-Z/]+)/) || [, "la detección"])[1];
+        return ["error", "✖", `${n}: ${bits ? bitsTxt(bits) : "llegó dañada"} → ${quien} la rechazó y se pide reenvío`];
+      }
+      if (e.resultado === "fuera_orden") return ["info", "⇵", `${n} llegó fuera de orden → se descarta`];
+      if (e.resultado === "ilegible") return ["error", "✖", "Llegó un paquete ilegible → se descarta"];
+      return null;  // duplicadas: no aportan en la demo
+    }
+    case "RTX": return ["rtx", "↻", `${nombreTrama(e)} reenviada${e.motivo === "TIMEOUT" ? " (no llegó confirmación)" : ""}`];
+    case "TIMEOUT": return ["rtx", "⏱", `Se agotó el tiempo de espera → reenvío desde la trama ${e.seq}`];
+    case "PERDIDA":
+      return ["perd", "✕", e.tipo === "ACK" || e.tipo === "NACK" ? `Se perdió una confirmación (${e.tipo} ${e.seq}) en el canal`
+                                                               : `${nombreTrama(e)} se perdió en el canal`];
+    case "BLOQUEO": return ["perd", "✕", `Simplex: la confirmación (${e.tipo} ${e.seq}) no puede volver`];
+    case "RX_FIN":
+      return ["fin", "✔", e.texto != null ? `Mensaje completo: "${e.texto}"` : `Imagen completa (${kb(e.bytes_archivo)})`];
+    case "TX_FIN":
+      if (e.exito) return null;
+      return ["fin mal", "✖", e.motivo === "sin_respuesta"
+        ? "Envío abortado: el receptor no responde (¿canal Simplex o enlace caído?)"
+        : `Envío abortado: la trama ${e.base} no pudo entregarse tras muchos intentos`];
+    case "RX_ERROR": return ["error", "✖", e.detalle];
+    default: return null;
+  }
+}
+function contar(e) {
+  if (e.evento === "TX") K.env++;
+  else if (e.evento === "RTX") K.rtx++;
+  else if (e.evento === "PERDIDA" || e.evento === "BLOQUEO") K.perd++;
+  else if (e.evento === "RX" && e.danada) K.dan++;
+  else if (e.evento === "RX" && e.resultado === "corregida") K.corr++;
+}
+
+// Une el ruido que aplicó el proxy con lo que aceptó el receptor:
+// una trama "dañada" es la que se aceptó con bits alterados que nadie corrigió bien.
+function clasificar(e) {
+  if (e.evento === "RUIDO") { ruidoPorSeq[e.seq] = e.bits; return; }
+  if (e.evento !== "RX") return;
+  e.bitsRuido = ruidoPorSeq[e.seq];
+  delete ruidoPorSeq[e.seq];
+  const aceptada = e.resultado === "ok" || e.resultado === "corregida";
+  const bienCorregida = e.resultado === "corregida" && e.bitsRuido === 1;
+  e.danada = Boolean(aceptada && e.bitsRuido && !e.verificada && !bienCorregida);
+}
+function progreso(e) {
+  const barra = $("#barra"), relleno = barra.firstElementChild;
+  if (e.evento === "TX_INICIO") {
+    barra.className = "barra"; relleno.style.width = "0%";
+    $("#txt-progreso").textContent = `${nombreCorto(e.nodo)} enviando…`;
+    $("#pct-progreso").textContent = "0 %";
+  } else if (["ACK", "NACK", "TIMEOUT"].includes(e.evento) && e.total) {
+    const pct = Math.round(100 * e.base / e.total);
+    relleno.style.width = pct + "%";
+    $("#pct-progreso").textContent = `${pct} %`;
+  } else if (e.evento === "TX_FIN") {
+    barra.className = "barra " + (e.exito ? "fin" : "mal");
+    relleno.style.width = e.exito ? "100%" : relleno.style.width;
+    $("#txt-progreso").textContent = e.exito ? `Entregado en ${e.segundos} s` : "Envío abortado";
+    $("#pct-progreso").textContent = e.exito ? "100 %" : "";
+  }
+}
+function agregarLinea(e, animar) {
+  const f = frase(e);
+  if (!f) return;
+  const [clase, icono, texto] = f;
+  const log = $("#log");
+  log.querySelector(".log-vacio")?.remove();
+  const quien = e.nodo === "Proxy" ? "Canal" : nombreCorto(e.nodo);
+  log.prepend(el("li", { class: `${clase}${animar ? " nueva" : ""}` },
+    el("span", { class: "ic", text: icono }), el("span", { class: "quien", text: quien }), el("span", { text: texto })));
+  while (log.children.length > MAX_LINEAS) log.lastElementChild.remove();
+}
+
+// ---------------------------------------------------------------- resultado
+// caracteres de control (dañados) se muestran como � para que se vean
+const visible = (c) => ((c < " " && c !== "\n") || c === "\u007f") ? "�" : c;
+
+function textoComparado(recibido, original) {
+  const pre = el("pre", { class: "texto-rx" });
+  const r = Array.from(recibido), o = original == null ? null : Array.from(original);
+  let distintos = 0;
+  r.forEach((c, i) => {
+    if (o && c !== o[i]) { distintos++; pre.append(el("mark", { class: "dano", text: visible(c) })); }
+    else pre.append(visible(c));
+  });
+  if (o) distintos += Math.max(0, o.length - r.length);
+  return [pre, o ? distintos : null];
+}
+
+const cargarImagen = (src) => new Promise((ok, mal) => { const i = new Image(); i.onload = () => ok(i); i.onerror = mal; i.src = src; });
+
+async function compararImagenes(urlOriginal, urlRecibida) {
+  const [a, b] = await Promise.all([cargarImagen(urlOriginal), cargarImagen(urlRecibida)]);
+  const w = a.naturalWidth, h = a.naturalHeight;
+  const pixeles = (img) => {
+    const c = document.createElement("canvas"); c.width = w; c.height = h;
+    const x = c.getContext("2d"); x.drawImage(img, 0, 0, w, h);
+    return x.getImageData(0, 0, w, h).data;
+  };
+  const pa = pixeles(a), pb = pixeles(b);
+  const mapa = new ImageData(w, h);
+  let distintos = 0;
+  for (let i = 0; i < pa.length; i += 4) {
+    if (pa[i] !== pb[i] || pa[i + 1] !== pb[i + 1] || pa[i + 2] !== pb[i + 2]) {
+      distintos++; mapa.data.set([255, 40, 40, 255], i);                 // dañado: rojo
+    } else {
+      const g = (pa[i] + pa[i + 1] + pa[i + 2]) / 3 * 0.35; mapa.data.set([g, g, g, 255], i);  // intacto: gris oscuro
+    }
+  }
+  const c = document.createElement("canvas"); c.width = w; c.height = h;
+  c.getContext("2d").putImageData(mapa, 0, 0);
+  return { distintos, total: w * h, mapa: c.toDataURL() };
+}
+
+async function mostrarRecepcion(e) {
+  const orig = originales[e.id_tx];
+  const pie = el("p", { class: "nota", text: `Recibido por ${nombreCorto(e.nodo)} en ${e.segundos} s` });
+  const veredicto = (ok, t) => el("p", { class: "veredicto " + (ok ? "ok" : "mal"), text: (ok ? "✔ " : "✖ ") + t });
+  const fig = (url, cap) => el("figure", {}, el("img", { src: url, alt: cap }), el("figcaption", { text: cap }));
+
+  if (e.texto != null) {
+    const [pre, distintos] = textoComparado(e.texto, orig?.tipo === "texto" ? orig.texto : null);
+    const partes = [pre];
+    if (distintos === 0) partes.push(veredicto(true, "Idéntico al original"));
+    else if (distintos) partes.push(veredicto(false, `${distintos} ${distintos > 1 ? "caracteres alterados" : "carácter alterado"} respecto al original`));
+    $("#resultado").replaceChildren(...partes, pie);
+    return;
+  }
+
+  const src = `/archivos/recibidos/${encodeURIComponent(e.archivo)}?t=${Date.now()}`;
+  const ilegible = "La imagen llegó tan dañada que no se puede abrir: el ruido alcanzó el encabezado del archivo (donde dice su tamaño y formato).";
+  if (orig?.tipo !== "imagen") {  // no la envió este navegador: se muestra sin comparar
+    const f = fig(src, "Recibida");
+    f.querySelector("img").onerror = () => f.replaceWith(veredicto(false, ilegible));
+    $("#resultado").replaceChildren(el("div", { class: "comparar uno" }, f), pie);
+    return;
+  }
+  try {
+    const r = await compararImagenes(orig.url, src);
+    const pct = 100 * r.distintos / r.total;
+    const figs = [fig(orig.url, "Original"), fig(src, "Recibida")];
+    if (r.distintos) figs.push(fig(r.mapa, "Píxeles dañados (rojo)"));
+    $("#resultado").replaceChildren(
+      el("div", { class: "comparar" + (r.distintos ? " tres" : "") }, ...figs),
+      r.distintos
+        ? veredicto(false, `${r.distintos} de ${r.total} píxeles dañados (${pct < 1 ? pct.toFixed(2) : pct.toFixed(1)} %)`)
+        : veredicto(true, "Idéntica al original, píxel por píxel"),
+      pie);
+  } catch (err) {
+    $("#resultado").replaceChildren(el("div", { class: "comparar uno" }, fig(orig.url, "Original")), veredicto(false, ilegible), pie);
+  }
+}
+
+// ---------------------------------------------------------------- eventos en vivo
+let pendientes = [];
+function procesar(e, vivo) {
+  if (e.evento === "TX_INICIO" && porEnviar && porEnviar.nodo === e.nodo) {
+    originales[e.id_tx] = porEnviar;
+    porEnviar = null;
+  }
+  clasificar(e);
+  contar(e);
+  progreso(e);
+  agregarLinea(e, vivo);
+  if (e.evento === "RX_FIN") mostrarRecepcion(e);
+  if (vivo && (e.evento === "TX_INICIO" || e.evento === "TX_FIN")) refrescar();
+}
+function conectar() {
+  const fuente = new EventSource("/api/eventos");
+  let historial = true;
+  fuente.addEventListener("reinicio", () => { reiniciarMonitor(); historial = true; setTimeout(() => (historial = false), 300); });
+  fuente.onopen = () => { $("#punto-conexion").className = "punto vivo"; $("#txt-conexion").textContent = "en vivo"; };
+  fuente.onerror = () => { $("#punto-conexion").className = "punto caido"; $("#txt-conexion").textContent = "reconectando…"; };
+  fuente.onmessage = (m) => pendientes.push([JSON.parse(m.data), !historial]);
+}
+(function bucle() {
+  if (pendientes.length) {
+    const lote = pendientes; pendientes = [];
+    for (const [e, vivo] of lote) procesar(e, vivo && lote.length < 40);
+    pintarContadores();
+  }
+  requestAnimationFrame(bucle);
+})();
+
+(async function iniciar() {
+  try { const r = localStorage.getItem("rol"); if (r) ponerRol(r); } catch (e) {}
+  await refrescar(true);
+  conectar();
+  setInterval(() => refrescar(false), 1500);
+})();
+</script>
+</body>
+</html>
