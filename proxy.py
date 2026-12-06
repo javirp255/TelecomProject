@@ -1,3 +1,19 @@
+"""
+proxy.py - Proxy de Canal Ruidoso UDP (Chami - Bloque B)
+
+Se coloca entre dos nodos (A y B). Todo lo que llega desde A se reenvía a B y
+viceversa, aplicando en el camino los efectos del canal:
+
+  * Ruido       -> voltea N bits de la palabra transmitida (código Hamming o payload)
+  * Atenuación  -> descarta paquetes con cierta probabilidad
+  * Distorsión  -> retardo fijo, jitter y reordenamiento
+  * Perfiles    -> medio (guiado / no guiado), interfaz (RS-232C, RS-449, X.21, X.22),
+                   sentido (Simplex / Half / Full-Duplex) y sincronía (Asíncrono /
+                   Síncrono / Isócrono), que modifican latencia, ritmo y pérdida.
+
+Topología por defecto (todo en localhost):
+    Nodo A (9002)  <-->  Proxy (9000)  <-->  Nodo B (9001)
+"""
 import argparse
 import json
 import random
@@ -5,7 +21,7 @@ import socket
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from rich.console import Console
 from rich.panel import Panel
@@ -15,219 +31,338 @@ from errores import voltear_bit
 
 console = Console()
 
+Direccion = Tuple[str, int]
+
+# Latencia base (s) y tasa de pérdida base de cada medio de transmisión.
 MEDIOS: Dict[str, Dict[str, Any]] = {
     "par_trenzado": {"guiado": True, "latencia_base": 0.015, "perdida_base": 0.02},
     "coaxial": {"guiado": True, "latencia_base": 0.010, "perdida_base": 0.01},
     "fibra_optica": {"guiado": True, "latencia_base": 0.003, "perdida_base": 0.001},
-    "satelite": {"guiado": False, "latencia_base": 0.120, "perdida_base": 0.08},
+    "satelite": {"guiado": False, "latencia_base": 0.250, "perdida_base": 0.08},
     "estacion_terrena": {"guiado": False, "latencia_base": 0.060, "perdida_base": 0.05},
     "infrarrojo": {"guiado": False, "latencia_base": 0.025, "perdida_base": 0.06},
 }
 
-INTERFACES = ["RS-232C", "RS-449", "X.21", "X.22"]
-SENTIDOS = ["Simplex", "Half-Duplex", "Full-Duplex"]
-SINCRONIAS = ["Asíncrono", "Síncrono", "Isócrono"]
+# Velocidad nominal de cada interfaz (bits/s). Se usa para calcular el tiempo
+# de transmisión de cada trama (escalado para que la demo no sea eterna).
+INTERFACES: Dict[str, int] = {
+    "RS-232C": 20_000,
+    "RS-449": 2_000_000,
+    "X.21": 64_000,
+    "X.22": 48_000,
+}
+ESCALA_TIEMPO = 0.05  # 1.0 = tiempo real; 0.05 = 20 veces más rápido
+
+SENTIDOS = {"s": "Simplex", "h": "Half-Duplex", "f": "Full-Duplex"}
+SINCRONIAS = {"a": "Asíncrono", "s": "Síncrono", "i": "Isócrono"}
+
+TIPOS_CON_DATOS = ("DATA", "EOF")
 
 
 @dataclass
 class ConfigCanal:
-    bits_error: int = 0          # 0 = sin ruido, 1 = 1 bit, >=2 = múltiples bits
-    prob_perdida: float = 0.0    # 0.0 a 1.0
+    bits_error: int = 0          # 0 = sin ruido, 1 = 1 bit, >=2 = varios bits
+    prob_ruido: float = 0.5      # probabilidad de que una trama con datos reciba el ruido
+    prob_perdida: float = 0.0    # 0.0 a 1.0 (se suma a la pérdida base del medio)
     retardo_fijo: float = 0.0    # segundos extra
-    jitter_max: float = 0.0      # variacion aleatoria en segundos
-    reordenar_prob: float = 0.0  # probabilidad de retener 1 paquete para reordenar
+    jitter_max: float = 0.0      # variación aleatoria en segundos
+    reordenar_prob: float = 0.0  # probabilidad de retener 1 paquete para invertir el orden
     medio: str = "par_trenzado"
     interfaz: str = "RS-232C"
     sentido: str = "Full-Duplex"
     sincronia: str = "Asíncrono"
-    activo: bool = True
+    activo: bool = True          # False = canal ideal (reenvía sin tocar nada)
     stats: Dict[str, int] = field(
         default_factory=lambda: {
             "recibidos": 0,
             "reenviados": 0,
             "descartados": 0,
             "alterados": 0,
-            "retardados": 0,
             "reordenados": 0,
+            "bloqueados": 0,
         }
     )
 
     def etiqueta_perfil(self) -> str:
-        info = MEDIOS.get(self.medio, MEDIOS["par_trenzado"])
+        info = MEDIOS[self.medio]
         tipo_medio = "guiado" if info["guiado"] else "no guiado"
         return f"{tipo_medio} ({self.medio}) / {self.interfaz} / {self.sentido} / {self.sincronia}"
 
 
-def enviar_datagrama(sock: socket.socket, data: bytes, addr: Tuple[str, int]) -> None:
+def enviar_datagrama(sock: socket.socket, data: bytes, addr: Direccion) -> None:
     sock.sendto(data, addr)
 
 
-def recibir_datagrama(sock: socket.socket, bufsize: int = 65535) -> Tuple[bytes, Tuple[str, int]]:
+def recibir_datagrama(sock: socket.socket, bufsize: int = 65535) -> Tuple[bytes, Direccion]:
     return sock.recvfrom(bufsize)
 
 
-def corromper_bytes_json(raw: bytes, num_bits: int) -> bytes:
-    """
-    Altera `num_bits` en campos de texto dentro del JSON (o en los bytes crudos
-    si no es UTF-8/JSON válido) para que la trama siga siendo deserializable
-    cuando sea posible y los errores de bit se noten en CRC/Hamming.
-    """
-    if num_bits <= 0 or not raw:
-        return raw
+def parsear_direccion(texto: str) -> Direccion:
+    """'192.168.50.1:9002' -> ('192.168.50.1', 9002)"""
+    host, _, puerto = texto.rpartition(":")
+    return (host or "127.0.0.1", int(puerto))
 
-    try:
-        texto = raw.decode("utf-8")
-        obj = json.loads(texto)
-        if isinstance(obj, dict) and isinstance(obj.get("payload"), str) and len(obj["payload"]) > 0:
-            payload = obj["payload"]
-            bits = "".join(f"{b:08b}" for b in payload.encode("utf-8"))
-            if len(bits) > 0:
-                posiciones = random.sample(range(len(bits)), k=min(num_bits, len(bits)))
-                for pos in posiciones:
-                    bits = voltear_bit(bits, pos)
-                bloques = [int(bits[i : i + 8], 2) for i in range(0, len(bits) - (len(bits) % 8), 8)]
-                obj["payload"] = bytes(bloques).decode("latin1")
-                obj["perfil"] = f"{obj.get('perfil', '')} [RUIDO:{num_bits}b]"
-                return json.dumps(obj, ensure_ascii=False).encode("utf-8")
-    except Exception:
-        pass
 
-    # Fallback: alterar bits directamente en bytes crudos
-    arr = bytearray(raw)
-    total_bits = len(arr) * 8
-    for pos in random.sample(range(total_bits), k=min(num_bits, total_bits)):
-        byte_idx = pos // 8
-        bit_idx = pos % 8
-        arr[byte_idx] ^= (1 << bit_idx)
-    return bytes(arr)
+def _voltear_bits_str(bits: str, num_bits: int) -> Tuple[str, list]:
+    posiciones = random.sample(range(len(bits)), k=min(num_bits, len(bits)))
+    for pos in posiciones:
+        bits = voltear_bit(bits, pos)
+    return bits, sorted(posiciones)
+
+
+def corromper_trama(obj: Dict[str, Any], num_bits: int) -> str:
+    """
+    Aplica ruido a la palabra que realmente viaja por el canal:
+      - Si la trama lleva código Hamming (control["hamming"]), se voltean bits ahí.
+        Con 1 bit el receptor lo corrige; con 2+ bits el CRC lo detecta.
+      - Si no, se voltean bits del payload (bytes ASCII) y el CRC lo detecta.
+    Devuelve una descripción del daño para el log.
+    """
+    control = obj.get("control") or {}
+    ham = control.get("hamming")
+    if isinstance(ham, str) and ham:
+        nuevo, pos = _voltear_bits_str(ham, num_bits)
+        control["hamming"] = nuevo
+        return f"Hamming bits {[p + 1 for p in pos]}"
+
+    payload = obj.get("payload")
+    if isinstance(payload, str) and payload:
+        arr = bytearray(payload.encode("latin1", errors="replace"))
+        bits = "".join(f"{b:08b}" for b in arr)
+        nuevo, pos = _voltear_bits_str(bits, num_bits)
+        arr = bytearray(int(nuevo[i : i + 8], 2) for i in range(0, len(nuevo), 8))
+        obj["payload"] = arr.decode("latin1")
+        return f"payload bits {pos}"
+
+    return "sin datos que alterar"
 
 
 class ProxyRuidoso:
-    def __init__(self, listen_host: str, listen_port: int, target_host: str, target_port: int) -> None:
-        self.listen_addr = (listen_host, listen_port)
-        self.target_addr = (target_host, target_port)
-        self.tx_addr = ("127.0.0.1", 9002)
-        self.cfg = ConfigCanal()
+    def __init__(self, listen: Direccion, nodo_a: Direccion, nodo_b: Direccion, cfg: ConfigCanal) -> None:
+        self.listen_addr = listen
+        self.nodo_a = nodo_a
+        self.nodo_b = nodo_b
+        self.cfg = cfg
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(self.listen_addr)
         self.sock.settimeout(0.5)
         self._stop = threading.Event()
-        self._buffer_reorden: Optional[Tuple[bytes, Tuple[str, int]]] = None
-        self._lock = threading.Lock()
-  
-    def _es_control_arq(self, raw: bytes) -> bool:
-      try:
-         obj = json.loads(raw.decode("utf-8"))
-         return isinstance(obj, dict) and obj.get("tipo") in ("ACK", "NACK")
-      except Exception:
-        return False 
-  
-    def _procesar_y_enviar(self, raw: bytes, src_addr: Tuple[str, int]) -> None:
+        self._lock = threading.Lock()            # protege cfg / stats / buffer
+        self._canal_half = threading.Lock()      # en Half-Duplex solo un sentido a la vez
+        self._buffer_reorden: Optional[Tuple[bytes, Direccion]] = None
+
+    # ------------------------------------------------------------------ ruteo
+    def _ruta(self, src: Direccion) -> Optional[Tuple[str, Direccion]]:
+        """Devuelve ('A->B', destino) o ('B->A', destino) según quién envía."""
+        if src == self.nodo_a:
+            return "A->B", self.nodo_b
+        if src == self.nodo_b:
+            return "B->A", self.nodo_a
+        # Respaldo: coincidir solo por puerto (útil si la IP de origen cambia por NAT/hotspot)
+        if src[1] == self.nodo_a[1]:
+            return "A->B", self.nodo_b
+        if src[1] == self.nodo_b[1]:
+            return "B->A", self.nodo_a
+        return None
+
+    # ---------------------------------------------------- tiempos del canal
+    def _tiempo_transmision(self, num_bytes: int) -> float:
+        bits = num_bytes * 8
+        if self.cfg.sincronia == "Asíncrono":
+            bits = int(bits * 10 / 8)  # bit de arranque + bit de parada por cada byte
+        return bits / INTERFACES[self.cfg.interfaz] * ESCALA_TIEMPO
+
+    def _retardo(self, num_bytes: int) -> float:
+        delay = MEDIOS[self.cfg.medio]["latencia_base"] + self.cfg.retardo_fijo
+        if self.cfg.sincronia == "Isócrono":
+            # Isócrono: intervalos constantes -> sin jitter
+            return delay + self._tiempo_transmision(num_bytes)
+        if self.cfg.jitter_max > 0:
+            delay += random.uniform(0.0, self.cfg.jitter_max)
+        return delay + self._tiempo_transmision(num_bytes)
+
+    # ------------------------------------------------------- procesamiento
+    def _procesar(self, raw: bytes, src: Direccion) -> None:
+        ruta = self._ruta(src)
+        if ruta is None:
+            console.print(f"[red][PROXY][/red] Origen desconocido {src}, se ignora")
+            return
+        sentido, destino = ruta
+
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+            tipo = obj.get("tipo", "?")
+            seq = obj.get("seq", "?")
+        except Exception:
+            obj, tipo, seq = None, "?", "?"
+        etiqueta = f"{sentido} {tipo}({seq})"
+
         with self._lock:
             self.cfg.stats["recibidos"] += 1
-            destino = self.tx_addr if self._es_control_arq(raw) else self.target_addr
+            cfg = self.cfg
 
-            if not self.cfg.activo:
+            if not cfg.activo:
                 enviar_datagrama(self.sock, raw, destino)
-                self.cfg.stats["reenviados"] += 1
+                cfg.stats["reenviados"] += 1
                 return
 
-            medio_info = MEDIOS.get(self.cfg.medio, MEDIOS["par_trenzado"])
-            prob_drop = min(1.0, max(0.0, self.cfg.prob_perdida + medio_info["perdida_base"] * 0.25))
-
-            if random.random() < prob_drop:
-                self.cfg.stats["descartados"] += 1
-                console.print(f"[red][PROXY DROP][/red] Paquete descartado desde {src_addr} ({len(raw)} B)")
+            # Simplex: solo existe el sentido A->B; todo lo de vuelta se pierde.
+            if cfg.sentido == "Simplex" and sentido == "B->A":
+                cfg.stats["bloqueados"] += 1
+                console.print(f"[magenta][SIMPLEX][/magenta] {etiqueta} bloqueado: no hay canal de retorno")
                 return
 
-            out_raw = raw
-            if self.cfg.bits_error > 0:
-                out_raw = corromper_bytes_json(out_raw, self.cfg.bits_error)
-                self.cfg.stats["alterados"] += 1
-                console.print(
-                    f"[yellow][PROXY RUIDO][/yellow] Alterados {self.cfg.bits_error} bit(s) en paquete de {src_addr}"
-                )
+            # Atenuación / pérdida
+            prob = min(1.0, cfg.prob_perdida + MEDIOS[cfg.medio]["perdida_base"] * 0.25)
+            if random.random() < prob:
+                cfg.stats["descartados"] += 1
+                console.print(f"[red][PÉRDIDA][/red] {etiqueta} descartado (p={prob:.2f})")
+                return
 
-            delay = medio_info["latencia_base"] + self.cfg.retardo_fijo
-            if self.cfg.jitter_max > 0:
-                delay += random.uniform(0.0, self.cfg.jitter_max)
-            if self.cfg.sincronia == "Isócrono":
-                delay = max(delay, 0.02)
+            # Ruido: solo a tramas con datos (los ACK/NACK se pueden perder, no corromper)
+            if (obj is not None and tipo in TIPOS_CON_DATOS and cfg.bits_error > 0
+                    and random.random() < cfg.prob_ruido):
+                detalle = corromper_trama(obj, cfg.bits_error)
+                cfg.stats["alterados"] += 1
+                console.print(f"[yellow][RUIDO][/yellow] {etiqueta}: {cfg.bits_error} bit(s) -> {detalle}")
 
-            if self.cfg.reordenar_prob > 0 and random.random() < self.cfg.reordenar_prob:
-                if self._buffer_reorden is None:
-                    self._buffer_reorden = (out_raw, src_addr)
-                    self.cfg.stats["reordenados"] += 1
-                    console.print("[cyan][PROXY REORDEN][/cyan] Paquete retenido para invertir orden")
-                    return
-                else:
-                    retenido_raw, _ = self._buffer_reorden
-                    self._buffer_reorden = None
-                    if delay > 0:
-                        time.sleep(delay)
-                    enviar_datagrama(self.sock, out_raw, destino)
-                    self.cfg.stats["reenviados"] += 1
-                    enviar_datagrama(self.sock, retenido_raw, destino)
-                    self.cfg.stats["reenviados"] += 1
-                    return
+            if obj is not None and tipo in TIPOS_CON_DATOS:
+                obj["perfil"] = cfg.etiqueta_perfil()
+                raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
 
+            delay = self._retardo(len(raw))
+
+            # Distorsión: reordenamiento (retiene un paquete y lo suelta después del siguiente)
+            soltar_retenido: Optional[Tuple[bytes, Direccion]] = None
             if self._buffer_reorden is not None:
-                retenido_raw, _ = self._buffer_reorden
+                soltar_retenido = self._buffer_reorden
                 self._buffer_reorden = None
-                enviar_datagrama(self.sock, retenido_raw, destino)
-                self.cfg.stats["reenviados"] += 1
+            elif cfg.reordenar_prob > 0 and random.random() < cfg.reordenar_prob:
+                self._buffer_reorden = (raw, destino)
+                cfg.stats["reordenados"] += 1
+                console.print(f"[cyan][REORDEN][/cyan] {etiqueta} retenido, saldrá después del siguiente")
+                return
+            half = cfg.sentido == "Half-Duplex"
 
-        if delay > 0:
-            with self._lock:
-                self.cfg.stats["retardados"] += 1
+        # Fuera del lock principal: esperar el retardo sin bloquear a otros paquetes
+        if half:
+            with self._canal_half:  # el canal se ocupa: el otro sentido debe esperar
+                time.sleep(delay)
+                enviar_datagrama(self.sock, raw, destino)
+        else:
             time.sleep(delay)
-
-        enviar_datagrama(self.sock, out_raw, destino)
+            enviar_datagrama(self.sock, raw, destino)
+        enviados = 1
+        if soltar_retenido is not None:
+            enviar_datagrama(self.sock, soltar_retenido[0], soltar_retenido[1])
+            enviados += 1
         with self._lock:
-            self.cfg.stats["reenviados"] += 1
+            self.cfg.stats["reenviados"] += enviados
 
     def bucle_red(self) -> None:
         while not self._stop.is_set():
             try:
-                raw, src_addr = recibir_datagrama(self.sock)
-                threading.Thread(target=self._procesar_y_enviar, args=(raw, src_addr), daemon=True).start()
+                raw, src = recibir_datagrama(self.sock)
             except socket.timeout:
+                # Si quedó un paquete retenido y no llega nada más, se libera
+                with self._lock:
+                    retenido, self._buffer_reorden = self._buffer_reorden, None
+                if retenido is not None:
+                    enviar_datagrama(self.sock, retenido[0], retenido[1])
+                continue
+            except ConnectionResetError:
+                # Windows: ICMP "puerto inalcanzable" de un envío anterior; se ignora
                 continue
             except OSError:
                 break
+            threading.Thread(target=self._procesar, args=(raw, src), daemon=True).start()
 
+    # ------------------------------------------------------------- consola
     def mostrar_estado(self) -> None:
-        tabla = Table(title="Estado del Proxy UDP", show_header=True, header_style="bold magenta")
+        c = self.cfg
+        medio = MEDIOS[c.medio]
+        tabla = Table(title="Estado del Canal", header_style="bold magenta")
         tabla.add_column("Parámetro")
         tabla.add_column("Valor")
-        tabla.add_row("Escucha -> Destino", f"{self.listen_addr} -> {self.target_addr}")
-        tabla.add_row("Ruido (bits)", str(self.cfg.bits_error))
-        tabla.add_row("Prob. Pérdida extra", f"{self.cfg.prob_perdida:.2f}")
-        tabla.add_row("Retardo / Jitter", f"{self.cfg.retardo_fijo:.3f}s / {self.cfg.jitter_max:.3f}s")
-        tabla.add_row("Prob. Reordenar", f"{self.cfg.reordenar_prob:.2f}")
-        tabla.add_row("Perfil activo", self.cfg.etiqueta_perfil())
-        tabla.add_row("Estadísticas", str(self.cfg.stats))
+        tabla.add_row("Escucha", f"{self.listen_addr[0]}:{self.listen_addr[1]}")
+        tabla.add_row("Nodo A <-> Nodo B", f"{self.nodo_a[0]}:{self.nodo_a[1]}  <->  {self.nodo_b[0]}:{self.nodo_b[1]}")
+        tabla.add_row("Canal", "[green]RUIDOSO[/green]" if c.activo else "[cyan]IDEAL (bypass)[/cyan]")
+        tabla.add_row("Perfil", c.etiqueta_perfil())
+        tabla.add_row(
+            "Medio",
+            f"latencia {medio['latencia_base'] * 1000:.0f} ms / pérdida base {medio['perdida_base'] * 25:.1f}%",
+        )
+        tabla.add_row("Interfaz", f"{INTERFACES[c.interfaz]:,} bps (escala x{ESCALA_TIEMPO})")
+        tabla.add_row("Ruido", f"{c.bits_error} bit(s) en el {c.prob_ruido:.0%} de las tramas")
+        tabla.add_row("Pérdida extra", f"{c.prob_perdida:.2f}")
+        tabla.add_row("Retardo / Jitter", f"{c.retardo_fijo:.3f} s / {c.jitter_max:.3f} s")
+        tabla.add_row("Prob. reordenar", f"{c.reordenar_prob:.2f}")
+        tabla.add_row("Estadísticas", "  ".join(f"{k}={v}" for k, v in c.stats.items()))
         console.print(tabla)
 
-    def consola_interactiva(self) -> None:
+    def _ayuda(self) -> None:
         console.print(
             Panel(
-                "Comandos en vivo:\n"
-                "  [bold]b0 / b1 / b3[/bold]      -> ruido de 0, 1 o 3 bits\n"
-                "  [bold]loss <0..1>[/bold]     -> probabilidad extra de pérdida (ej. loss 0.25)\n"
-                "  [bold]delay <seg>[/bold]     -> retardo fijo extra (ej. delay 0.1)\n"
-                "  [bold]jitter <seg>[/bold]    -> jitter máximo (ej. jitter 0.05)\n"
-                "  [bold]reord <0..1>[/bold]    -> prob. reordenar paquetes (ej. reord 0.3)\n"
-                "  [bold]medio <nombre>[/bold]  -> par_trenzado | coaxial | fibra_optica | satelite | estacion_terrena | infrarrojo\n"
-                "  [bold]iface <nombre>[/bold]  -> RS-232C | RS-449 | X.21 | X.22\n"
-                "  [bold]modo <s/h/f>[/bold]    -> Simplex | Half-Duplex | Full-Duplex\n"
-                "  [bold]sync <a/s/i>[/bold]    -> Asíncrono | Síncrono | Isócrono\n"
-                "  [bold]limpio[/bold]          -> resetear fallas a 0\n"
-                "  [bold]estado[/bold]          -> ver tabla de estado\n"
-                "  [bold]salir[/bold]           -> detener proxy",
-                title="Control de Canal Ruidoso (Chami - Bloque B)",
+                "[bold]b<N>[/bold]             ruido de N bits por trama (b0, b1, b2, b3...)\n"
+                "[bold]pruido <0..1>[/bold]    fracción de tramas con ruido      (pruido 1)\n"
+                "[bold]loss <0..1>[/bold]      probabilidad extra de pérdida     (loss 0.3)\n"
+                "[bold]delay <seg>[/bold]      retardo fijo extra                (delay 0.2)\n"
+                "[bold]jitter <seg>[/bold]     jitter máximo                     (jitter 0.05)\n"
+                "[bold]reord <0..1>[/bold]     probabilidad de reordenar         (reord 0.3)\n"
+                f"[bold]medio <nombre>[/bold]    {' | '.join(MEDIOS)}\n"
+                f"[bold]iface <nombre>[/bold]    {' | '.join(INTERFACES)}\n"
+                "[bold]modo <s|h|f>[/bold]     Simplex | Half-Duplex | Full-Duplex\n"
+                "[bold]sync <a|s|i>[/bold]     Asíncrono | Síncrono | Isócrono\n"
+                "[bold]on / off[/bold]         canal ruidoso / canal ideal (bypass)\n"
+                "[bold]limpio[/bold]           quitar ruido, pérdida, retardo y reorden\n"
+                "[bold]estado[/bold]  [bold]ayuda[/bold]  [bold]salir[/bold]",
+                title="Control del Canal Ruidoso (Bloque B)",
             )
         )
+
+    def _comando(self, linea: str) -> None:
+        partes = linea.split()
+        cmd = partes[0].lower()
+        arg = partes[1] if len(partes) > 1 else ""
+        c = self.cfg
+        with self._lock:
+            if cmd == "estado":
+                pass
+            elif cmd == "ayuda":
+                self._ayuda()
+                return
+            elif cmd in ("on", "off"):
+                c.activo = cmd == "on"
+            elif cmd == "limpio":
+                c.bits_error, c.prob_perdida, c.retardo_fijo, c.jitter_max, c.reordenar_prob = 0, 0.0, 0.0, 0.0, 0.0
+            elif len(cmd) > 1 and cmd[0] == "b" and cmd[1:].isdigit():
+                c.bits_error = int(cmd[1:])
+            elif cmd == "pruido" and arg:
+                c.prob_ruido = max(0.0, min(1.0, float(arg)))
+            elif cmd == "loss" and arg:
+                c.prob_perdida = max(0.0, min(1.0, float(arg)))
+            elif cmd == "delay" and arg:
+                c.retardo_fijo = max(0.0, float(arg))
+            elif cmd == "jitter" and arg:
+                c.jitter_max = max(0.0, float(arg))
+            elif cmd == "reord" and arg:
+                c.reordenar_prob = max(0.0, min(1.0, float(arg)))
+            elif cmd == "medio" and arg.lower() in MEDIOS:
+                c.medio = arg.lower()
+            elif cmd == "iface" and arg.upper() in INTERFACES:
+                c.interfaz = arg.upper()
+            elif cmd == "modo" and arg.lower() in SENTIDOS:
+                c.sentido = SENTIDOS[arg.lower()]
+            elif cmd == "sync" and arg.lower() in SINCRONIAS:
+                c.sincronia = SINCRONIAS[arg.lower()]
+            else:
+                console.print("[red]Comando no reconocido. Escribe 'ayuda'.[/red]")
+                return
+        self.mostrar_estado()
+
+    def consola_interactiva(self) -> None:
+        self._ayuda()
+        self.mostrar_estado()
         while not self._stop.is_set():
             try:
                 linea = input("proxy> ").strip()
@@ -235,73 +370,55 @@ class ProxyRuidoso:
                 linea = "salir"
             if not linea:
                 continue
-
-            partes = linea.split()
-            cmd = partes[0].lower()
-
-            with self._lock:
-                if cmd == "salir":
-                    self._stop.set()
-                    break
-                elif cmd == "estado":
-                    self.mostrar_estado()
-                elif cmd == "limpio":
-                    self.cfg.bits_error = 0
-                    self.cfg.prob_perdida = 0.0
-                    self.cfg.retardo_fijo = 0.0
-                    self.cfg.jitter_max = 0.0
-                    self.cfg.reordenar_prob = 0.0
-                    console.print("[green]Canal restablecido a parámetros limpios.[/green]")
-                elif cmd in ("b0", "b1", "b3"):
-                    self.cfg.bits_error = int(cmd[1:])
-                    console.print(f"Ruido configurado a {self.cfg.bits_error} bit(s).")
-                elif cmd == "loss" and len(partes) > 1:
-                    self.cfg.prob_perdida = max(0.0, min(1.0, float(partes[1])))
-                    console.print(f"Probabilidad extra de pérdida: {self.cfg.prob_perdida:.2f}")
-                elif cmd == "delay" and len(partes) > 1:
-                    self.cfg.retardo_fijo = max(0.0, float(partes[1]))
-                    console.print(f"Retardo fijo extra: {self.cfg.retardo_fijo:.3f}s")
-                elif cmd == "jitter" and len(partes) > 1:
-                    self.cfg.jitter_max = max(0.0, float(partes[1]))
-                    console.print(f"Jitter máximo: {self.cfg.jitter_max:.3f}s")
-                elif cmd == "reord" and len(partes) > 1:
-                    self.cfg.reordenar_prob = max(0.0, min(1.0, float(partes[1])))
-                    console.print(f"Probabilidad de reordenar: {self.cfg.reordenar_prob:.2f}")
-                elif cmd == "medio" and len(partes) > 1 and partes[1] in MEDIOS:
-                    self.cfg.medio = partes[1]
-                    console.print(f"Medio: {self.cfg.etiqueta_perfil()}")
-                elif cmd == "iface" and len(partes) > 1 and partes[1].upper() in INTERFACES:
-                    self.cfg.interfaz = partes[1].upper()
-                    console.print(f"Interfaz: {self.cfg.etiqueta_perfil()}")
-                elif cmd == "modo" and len(partes) > 1:
-                    mapa = {"s": "Simplex", "h": "Half-Duplex", "f": "Full-Duplex"}
-                    if partes[1].lower() in mapa:
-                        self.cfg.sentido = mapa[partes[1].lower()]
-                        console.print(f"Sentido: {self.cfg.etiqueta_perfil()}")
-                elif cmd == "sync" and len(partes) > 1:
-                    mapa = {"a": "Asíncrono", "s": "Síncrono", "i": "Isócrono"}
-                    if partes[1].lower() in mapa:
-                        self.cfg.sincronia = mapa[partes[1].lower()]
-                        console.print(f"Sincronía: {self.cfg.etiqueta_perfil()}")
-                else:
-                    console.print("[red]Comando no reconocido.[/red]")
+            if linea.lower() == "salir":
+                self._stop.set()
+                break
+            try:
+                self._comando(linea)
+            except ValueError:
+                console.print("[red]Valor numérico inválido.[/red]")
 
     def iniciar(self) -> None:
-        hilo = threading.Thread(target=self.bucle_red, daemon=True)
-        hilo.start()
+        threading.Thread(target=self.bucle_red, daemon=True).start()
         self.consola_interactiva()
         self.sock.close()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Proxy de Canal Ruidoso UDP")
-    parser.add_argument("--listen-host", default="0.0.0.0")
-    parser.add_argument("--listen-port", type=int, default=9000)
-    parser.add_argument("--target-host", default="127.0.0.1")
-    parser.add_argument("--target-port", type=int, default=9001)
+    parser = argparse.ArgumentParser(description="Proxy de Canal Ruidoso UDP (Bloque B)")
+    parser.add_argument("--listen", default="0.0.0.0:9000", help="IP:puerto donde escucha el proxy")
+    parser.add_argument("--nodo-a", default="127.0.0.1:9002", help="IP:puerto del nodo A")
+    parser.add_argument("--nodo-b", default="127.0.0.1:9001", help="IP:puerto del nodo B")
+    parser.add_argument("--ruido", type=int, default=0, help="bits alterados por trama")
+    parser.add_argument("--prob-ruido", type=float, default=0.5, help="fracción de tramas con ruido")
+    parser.add_argument("--perdida", type=float, default=0.0)
+    parser.add_argument("--retardo", type=float, default=0.0)
+    parser.add_argument("--jitter", type=float, default=0.0)
+    parser.add_argument("--reordenar", type=float, default=0.0)
+    parser.add_argument("--medio", choices=list(MEDIOS), default="par_trenzado")
+    parser.add_argument("--interfaz", choices=list(INTERFACES), default="RS-232C")
+    parser.add_argument("--sentido", choices=list(SENTIDOS.values()), default="Full-Duplex")
+    parser.add_argument("--sincronia", choices=list(SINCRONIAS.values()), default="Asíncrono")
     args = parser.parse_args()
 
-    proxy = ProxyRuidoso(args.listen_host, args.listen_port, args.target_host, args.target_port)
+    cfg = ConfigCanal(
+        bits_error=args.ruido,
+        prob_ruido=args.prob_ruido,
+        prob_perdida=args.perdida,
+        retardo_fijo=args.retardo,
+        jitter_max=args.jitter,
+        reordenar_prob=args.reordenar,
+        medio=args.medio,
+        interfaz=args.interfaz,
+        sentido=args.sentido,
+        sincronia=args.sincronia,
+    )
+    proxy = ProxyRuidoso(
+        parsear_direccion(args.listen),
+        parsear_direccion(args.nodo_a),
+        parsear_direccion(args.nodo_b),
+        cfg,
+    )
     proxy.iniciar()
 
 
