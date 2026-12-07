@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo VRC — bit de paridad</title>
+<style>
+  :root {
+    --bg: #f4f6f9; --panel: #fff; --borde: #e2e6ec; --texto: #18202a; --tenue: #5d6775;
+    --acento: #2457d6; --ok: #157f3b; --error: #c0262d; --aviso: #b25d06;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f1318; --panel: #171c23; --borde: #2a323d; --texto: #e6eaf0; --tenue: #9aa4b2;
+            --acento: #5b8cff; --ok: #4ccf7f; --error: #ff6b6b; --aviso: #f0a64a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--texto); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 24px 16px 60px; }
+  a { color: var(--acento); }
+  h1 { font-size: 22px; margin: 6px 0 4px; }
+  .sub { color: var(--tenue); margin: 0 0 18px; }
+  .card { background: var(--panel); border: 1px solid var(--borde); border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+  .card h2 { font-size: 15px; margin: 0 0 4px; }
+  .card p.n { margin: 0 0 12px; color: var(--tenue); font-size: 13.5px; }
+  input[type=text] { font: 16px var(--mono); padding: 8px 10px; border: 1px solid var(--borde); border-radius: 8px;
+                     background: var(--bg); color: var(--texto); width: 240px; }
+  button { font: inherit; padding: 8px 12px; border: 1px solid var(--borde); border-radius: 8px; background: var(--panel);
+           color: var(--texto); cursor: pointer; }
+  button:hover { border-color: var(--acento); }
+  .fila { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+  .byte { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .byte .ch { font: 600 18px var(--mono); height: 26px; }
+  .bits { display: flex; gap: 2px; }
+  .bit { width: 24px; height: 30px; border-radius: 4px; display: grid; place-items: center; font: 14px var(--mono);
+         background: color-mix(in srgb, var(--acento) 16%, transparent); border: 1px solid transparent; user-select: none; }
+  .bit.par { background: color-mix(in srgb, var(--aviso) 35%, transparent); font-weight: 700; margin-left: 4px; }
+  .clic { cursor: pointer; }
+  .clic:hover { border-color: var(--texto); }
+  .bit.flip { background: var(--error); color: #fff; }
+  .est { font-size: 12px; height: 18px; font-weight: 600; }
+  .est.ok { color: var(--ok); } .est.mal { color: var(--error); }
+  .calc { font: 11px var(--mono); color: var(--tenue); text-align: center; line-height: 1.3; }
+  .veredicto { padding: 12px 14px; border-radius: 8px; font-weight: 600; margin-top: 12px; }
+  .veredicto.ok { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
+  .veredicto.det { background: color-mix(in srgb, var(--error) 14%, transparent); color: var(--error); }
+  .veredicto.cuela { background: color-mix(in srgb, var(--aviso) 18%, transparent); color: var(--aviso); }
+  .cmp { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+  .cmp div { background: var(--bg); border: 1px solid var(--borde); border-radius: 8px; padding: 8px 10px; }
+  .cmp small { color: var(--tenue); display: block; }
+  .cmp b { font: 600 18px var(--mono); }
+  .leyenda { display: flex; gap: 14px; font-size: 12.5px; color: var(--tenue); margin-top: 8px; flex-wrap: wrap; }
+  .leyenda i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-right: 4px; }
+  ol { margin: 0; padding-left: 20px; color: var(--tenue); font-size: 13.5px; }
+  nav.demos { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  nav.demos a { padding: 4px 10px; border: 1px solid var(--borde); border-radius: 999px; text-decoration: none; font-size: 13px; color: var(--texto); }
+  nav.demos a.act { background: var(--acento); border-color: var(--acento); color: #fff; }
+  .tabla { display: inline-grid; gap: 2px; }
+  .tabla .fila-t { display: flex; gap: 2px; align-items: center; }
+  .rot { width: 34px; font: 600 15px var(--mono); text-align: center; }
+  .bit.col-mal { outline: 2px solid var(--error); }
+  .bit.fila-mal { outline: 2px solid var(--error); }
+  .bit.lrc { background: color-mix(in srgb, var(--violeta, #7445d6) 38%, transparent); font-weight: 700; }
+  .bit.vacio { background: transparent; border: 1px dashed var(--borde); }
+  .mk { width: 34px; font-size: 12px; font-weight: 700; text-align: center; }
+  .mk.ok { color: var(--ok); } .mk.mal { color: var(--error); }
+  .pos { font: 10px var(--mono); color: var(--tenue); text-align: center; }
+  .grupos { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; margin-top: 10px; }
+  .grupos div { border: 1px solid var(--borde); border-radius: 8px; padding: 8px 10px; font-size: 13px; background: var(--bg); }
+  .grupos .ok { border-color: var(--ok); } .grupos .mal { border-color: var(--error); }
+  .bit.hp { background: color-mix(in srgb, var(--aviso) 38%, transparent); font-weight: 700; }
+  .bit.hit { outline: 3px solid var(--ok); }
+</style>
+</head>
+<body>
+<main>
+  <nav class="demos"><a href="/">← Túnel</a><a href="/demo" class="act">VRC · paridad por fila</a><a href="/demo-lrc">LRC · paridad por columna</a><a href="/demo-2d">VRC + LRC juntos</a><a href="/demo-hamming">Hamming · corrige 1 bit</a></nav>
+  <h1>VRC: el bit de paridad</h1>
+  <p class="sub">La forma más simple de detectar errores: a cada byte se le agrega 1 bit para que la cantidad de unos sea <b>par</b>.</p>
+
+  <div class="card">
+    <h2>1 · Emisor: elige un texto</h2>
+    <p class="n">Cada letra son 8 bits (azul). El bit naranja es la paridad: vale 1 si la letra tiene una cantidad impar de unos, y 0 si es par.</p>
+    <div class="fila" style="align-items:center">
+      <input type="text" id="texto" value="HOLA" maxlength="16" spellcheck="false" autocomplete="off">
+      <button id="limpiar" type="button">Quitar los errores</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>2 · Canal: haz clic en los bits para dañarlos</h2>
+    <p class="n">Cada bit que toques se invierte durante el viaje (0↔1), como haría el ruido. Prueba con 1 bit, con 2 bits en la misma letra, y con bits en letras distintas.</p>
+    <div class="fila" id="enviado"></div>
+    <div class="leyenda"><span><i style="background:color-mix(in srgb,var(--acento) 30%,transparent)"></i>dato</span>
+      <span><i style="background:color-mix(in srgb,var(--aviso) 45%,transparent)"></i>paridad</span>
+      <span><i style="background:var(--error)"></i>bit dañado</span></div>
+  </div>
+
+  <div class="card">
+    <h2>3 · Receptor: vuelve a contar los unos</h2>
+    <p class="n">Recalcula la paridad de cada byte recibido y la compara con el bit de paridad que llegó. Si no coinciden, ese byte tiene un error.</p>
+    <div class="fila" id="recibido"></div>
+    <div id="veredicto"></div>
+    <div class="cmp">
+      <div><small>Texto enviado</small><b id="t-orig"></b></div>
+      <div><small>Texto recibido</small><b id="t-rx"></b></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Qué se ve aquí</h2>
+    <ol>
+      <li><b>1 bit dañado:</b> la paridad de esa letra no coincide, así que se detecta. El VRC dice <i>dónde</i> está el error (qué byte), pero no corrige.</li>
+      <li><b>2 bits en la misma letra:</b> la cantidad de unos vuelve a ser par, así que el error <b>pasa sin ser detectado</b>. Es el límite del VRC.</li>
+      <li>Por eso el túnel combina detectores (CRC, LRC) y Hamming, que sí corrige 1 bit.</li>
+    </ol>
+  </div>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+let volteados = new Set();
+let ultimo = null;
+
+async function consultar() {
+  const r = await fetch("/api/demo/vrc", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ texto: $("#texto").value, volteados: [...volteados] }),
+  });
+  const d = await r.json();
+  if (!r.ok) { $("#veredicto").innerHTML = `<div class="veredicto det">${d.error}</div>`; return; }
+  ultimo = d;
+  pintar(d);
+}
+
+function celda(texto, extra, idx) {
+  const e = document.createElement("div");
+  e.className = "bit clic " + extra + (volteados.has(idx) ? " flip" : "");
+  e.textContent = texto;
+  e.title = "Clic para dañar este bit";
+  e.onclick = () => { volteados.has(idx) ? volteados.delete(idx) : volteados.add(idx); consultar(); };
+  return e;
+}
+
+function pintar(d) {
+  const env = $("#enviado"), rec = $("#recibido");
+  env.replaceChildren(); rec.replaceChildren();
+  d.enviado.forEach((b, i) => {
+    // lo que viaja: se muestra ya con el bit invertido si fue dañado
+    const rx = d.recibido[i];
+    const caja = document.createElement("div"); caja.className = "byte";
+    const ch = document.createElement("div"); ch.className = "ch"; ch.textContent = b.char;
+    const bits = document.createElement("div"); bits.className = "bits";
+    const viaje = rx.datos + rx.paridad_recibida;
+    for (let k = 0; k < 8; k++) bits.append(celda(viaje[k], "", 9 * i + k));
+    const p = celda(viaje[8], "par", 9 * i + 8);
+    bits.append(p);
+    caja.append(ch, bits);
+    env.append(caja);
+
+    const cr = document.createElement("div"); cr.className = "byte";
+    const unos = document.createElement("div"); unos.className = "calc";
+    unos.innerHTML = `${rx.unos} unos → paridad ${rx.paridad_calculada}<br>llegó ${rx.paridad_recibida}`;
+    const est = document.createElement("div"); est.className = "est " + (rx.ok ? "ok" : "mal");
+    est.textContent = rx.ok ? "✓ coincide" : "✗ no coincide";
+    const bits2 = document.createElement("div"); bits2.className = "bits";
+    for (let k = 0; k < 8; k++) { const x = document.createElement("div"); x.className = "bit"; x.textContent = rx.datos[k]; bits2.append(x); }
+    const px = document.createElement("div"); px.className = "bit par"; px.textContent = rx.paridad_recibida; bits2.append(px);
+    cr.append(bits2, unos, est);
+    rec.append(cr);
+  });
+  const v = $("#veredicto");
+  if (!d.hay_error) v.innerHTML = `<div class="veredicto ok">Sin errores: todo coincide.</div>`;
+  else if (d.detectado) {
+    const n = d.recibido.filter(b => !b.ok).length;
+    v.innerHTML = `<div class="veredicto det">Error detectado en ${n} byte${n > 1 ? "s" : ""}. El receptor pediría retransmisión (el VRC no puede corregir).</div>`;
+  } else v.innerHTML = `<div class="veredicto cuela">Hubo bits dañados, pero el VRC NO lo detectó: en cada byte afectado se invirtió una cantidad par de bits, así que la paridad sigue coincidiendo.</div>`;
+  $("#t-orig").textContent = d.texto_original;
+  $("#t-rx").textContent = d.texto_recibido;
+}
+
+$("#texto").addEventListener("input", () => { volteados.clear(); consultar(); });
+$("#limpiar").onclick = () => { volteados.clear(); consultar(); };
+consultar();
+</script>
+</body>
+</html>

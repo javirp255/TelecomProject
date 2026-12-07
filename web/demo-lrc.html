@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo LRC — paridad por columna</title>
+<style>
+  :root {
+    --bg: #f4f6f9; --panel: #fff; --borde: #e2e6ec; --texto: #18202a; --tenue: #5d6775;
+    --acento: #2457d6; --ok: #157f3b; --error: #c0262d; --aviso: #b25d06;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f1318; --panel: #171c23; --borde: #2a323d; --texto: #e6eaf0; --tenue: #9aa4b2;
+            --acento: #5b8cff; --ok: #4ccf7f; --error: #ff6b6b; --aviso: #f0a64a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--texto); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 24px 16px 60px; }
+  a { color: var(--acento); }
+  h1 { font-size: 22px; margin: 6px 0 4px; }
+  .sub { color: var(--tenue); margin: 0 0 18px; }
+  .card { background: var(--panel); border: 1px solid var(--borde); border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+  .card h2 { font-size: 15px; margin: 0 0 4px; }
+  .card p.n { margin: 0 0 12px; color: var(--tenue); font-size: 13.5px; }
+  input[type=text] { font: 16px var(--mono); padding: 8px 10px; border: 1px solid var(--borde); border-radius: 8px;
+                     background: var(--bg); color: var(--texto); width: 240px; }
+  button { font: inherit; padding: 8px 12px; border: 1px solid var(--borde); border-radius: 8px; background: var(--panel);
+           color: var(--texto); cursor: pointer; }
+  button:hover { border-color: var(--acento); }
+  .fila { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+  .byte { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .byte .ch { font: 600 18px var(--mono); height: 26px; }
+  .bits { display: flex; gap: 2px; }
+  .bit { width: 24px; height: 30px; border-radius: 4px; display: grid; place-items: center; font: 14px var(--mono);
+         background: color-mix(in srgb, var(--acento) 16%, transparent); border: 1px solid transparent; user-select: none; }
+  .bit.par { background: color-mix(in srgb, var(--aviso) 35%, transparent); font-weight: 700; margin-left: 4px; }
+  .clic { cursor: pointer; }
+  .clic:hover { border-color: var(--texto); }
+  .bit.flip { background: var(--error); color: #fff; }
+  .est { font-size: 12px; height: 18px; font-weight: 600; }
+  .est.ok { color: var(--ok); } .est.mal { color: var(--error); }
+  .calc { font: 11px var(--mono); color: var(--tenue); text-align: center; line-height: 1.3; }
+  .veredicto { padding: 12px 14px; border-radius: 8px; font-weight: 600; margin-top: 12px; }
+  .veredicto.ok { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
+  .veredicto.det { background: color-mix(in srgb, var(--error) 14%, transparent); color: var(--error); }
+  .veredicto.cuela { background: color-mix(in srgb, var(--aviso) 18%, transparent); color: var(--aviso); }
+  .cmp { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+  .cmp div { background: var(--bg); border: 1px solid var(--borde); border-radius: 8px; padding: 8px 10px; }
+  .cmp small { color: var(--tenue); display: block; }
+  .cmp b { font: 600 18px var(--mono); }
+  .leyenda { display: flex; gap: 14px; font-size: 12.5px; color: var(--tenue); margin-top: 8px; flex-wrap: wrap; }
+  .leyenda i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-right: 4px; }
+  ol { margin: 0; padding-left: 20px; color: var(--tenue); font-size: 13.5px; }
+  nav.demos { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  nav.demos a { padding: 4px 10px; border: 1px solid var(--borde); border-radius: 999px; text-decoration: none; font-size: 13px; color: var(--texto); }
+  nav.demos a.act { background: var(--acento); border-color: var(--acento); color: #fff; }
+  .tabla { display: inline-grid; gap: 2px; }
+  .tabla .fila-t { display: flex; gap: 2px; align-items: center; }
+  .rot { width: 34px; font: 600 15px var(--mono); text-align: center; }
+  .bit.col-mal { outline: 2px solid var(--error); }
+  .bit.fila-mal { outline: 2px solid var(--error); }
+  .bit.lrc { background: color-mix(in srgb, var(--violeta, #7445d6) 38%, transparent); font-weight: 700; }
+  .bit.vacio { background: transparent; border: 1px dashed var(--borde); }
+  .mk { width: 34px; font-size: 12px; font-weight: 700; text-align: center; }
+  .mk.ok { color: var(--ok); } .mk.mal { color: var(--error); }
+  .pos { font: 10px var(--mono); color: var(--tenue); text-align: center; }
+  .grupos { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; margin-top: 10px; }
+  .grupos div { border: 1px solid var(--borde); border-radius: 8px; padding: 8px 10px; font-size: 13px; background: var(--bg); }
+  .grupos .ok { border-color: var(--ok); } .grupos .mal { border-color: var(--error); }
+  .bit.hp { background: color-mix(in srgb, var(--aviso) 38%, transparent); font-weight: 700; }
+  .bit.hit { outline: 3px solid var(--ok); }
+</style>
+</head>
+<body>
+<main>
+  <nav class="demos"><a href="/">← Túnel</a><a href="/demo">VRC · paridad por fila</a><a href="/demo-lrc" class="act">LRC · paridad por columna</a><a href="/demo-2d">VRC + LRC juntos</a><a href="/demo-hamming">Hamming · corrige 1 bit</a></nav>
+  <h1>LRC: paridad por columna</h1>
+  <p class="sub">Se ponen las letras una debajo de otra, como filas de bits. El LRC es una <b>fila extra</b> al final: para cada columna, vale 1 si esa columna tiene una cantidad impar de unos (es el XOR de todas las letras). Es un solo byte de control para todo el bloque.</p>
+
+  <div class="card">
+    <h2>1 · Emisor: elige un texto</h2>
+    <p class="n">Azul: los datos. Morado: la fila LRC. Debajo de cada columna se cuenta cuántos unos tiene.</p>
+    <div class="fila" style="align-items:center">
+      <input type="text" id="texto" value="HOLA" maxlength="8" spellcheck="false" autocomplete="off">
+      <button id="limpiar" type="button">Quitar los errores</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>2 · Canal y receptor: haz clic en los bits para dañarlos</h2>
+    <p class="n">Lo que ves es el bloque <b>tal como llegó</b>. El receptor cuenta los unos de cada columna, calcula el LRC otra vez y lo compara con el que recibió. Las columnas que no coinciden se marcan con ✗.</p>
+    <div id="tabla"></div>
+    <div id="veredicto"></div>
+    <div class="cmp">
+      <div><small>Texto enviado</small><b id="t-orig"></b></div>
+      <div><small>Texto recibido</small><b id="t-rx"></b></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Qué probar</h2>
+    <ol>
+      <li><b>1 bit dañado:</b> falla una columna. El LRC dice <i>en qué columna</i> está el error, pero no en qué letra, así que no puede corregir.</li>
+      <li><b>2 bits en la misma columna</b> (de letras distintas): la cantidad de unos vuelve a ser par y el error <b>pasa sin ser detectado</b>.</li>
+      <li><b>2 bits en la misma letra</b> (columnas distintas): fallan dos columnas, se detecta.</li>
+      <li>El LRC es barato (un byte para todo el bloque), pero débil frente a errores en la misma columna.</li>
+    </ol>
+  </div>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+let volteados = new Set();
+
+async function consultar() {
+  const r = await fetch("/api/demo/lrc", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ texto: $("#texto").value, volteados: [...volteados] }) });
+  const d = await r.json();
+  if (!r.ok) { $("#veredicto").innerHTML = `<div class="veredicto det">${d.error}</div>`; return; }
+  pintar(d);
+}
+function celda(txt, cls, idx, extra = "") {
+  const e = document.createElement("div");
+  e.className = `bit ${cls} ${extra}` + (idx != null ? " clic" : "") + (volteados.has(idx) ? " flip" : "");
+  e.textContent = txt;
+  if (idx != null) { e.title = "Clic para dañar este bit"; e.onclick = () => { volteados.has(idx) ? volteados.delete(idx) : volteados.add(idx); consultar(); }; }
+  return e;
+}
+function fila(etq, celdas) {
+  const r = document.createElement("div"); r.className = "fila-t";
+  const l = document.createElement("div"); l.className = "rot"; l.textContent = etq; r.append(l, ...celdas);
+  return r;
+}
+function pintar(d) {
+  const t = document.createElement("div"); t.className = "tabla";
+  d.filas.forEach((f, i) => t.append(fila(f.char, [...f.datos].map((b, k) => celda(b, "", 8 * i + k, d.columnas[k].ok ? "" : "col-mal")))));
+  const n = d.filas.length;
+  const lr = fila("LRC", d.columnas.map((c, k) => celda(c.lrc, "lrc", 8 * n + k, c.ok ? "" : "col-mal")));
+  lr.querySelector(".rot").style.fontSize = "11px";
+  t.append(lr);
+  const un = fila("unos", d.columnas.map(c => { const e = document.createElement("div"); e.className = "bit"; e.style.background = "none"; e.style.color = "var(--tenue)"; e.textContent = c.unos; return e; }));
+  un.querySelector(".rot").style.fontSize = "11px";
+  const mk = fila("", d.columnas.map(c => { const e = document.createElement("div"); e.className = "bit mk " + (c.ok ? "ok" : "mal"); e.style.background = "none"; e.style.width = "24px"; e.textContent = c.ok ? "✓" : "✗"; return e; }));
+  t.append(un, mk);
+  $("#tabla").replaceChildren(t);
+
+  const mal = d.columnas.map((c, k) => c.ok ? null : k + 1).filter(Boolean);
+  const v = $("#veredicto");
+  if (!d.hay_error) v.innerHTML = `<div class="veredicto ok">Sin errores: las 8 columnas coinciden con el LRC.</div>`;
+  else if (d.detectado) v.innerHTML = `<div class="veredicto det">Error detectado: no coincide${mal.length > 1 ? "n las columnas" : " la columna"} ${mal.join(", ")}. El LRC no sabe en qué letra está, así que se pediría retransmisión.</div>`;
+  else v.innerHTML = `<div class="veredicto cuela">Hubo bits dañados, pero el LRC NO lo detectó: en cada columna afectada se invirtió una cantidad par de bits, así que la paridad sigue coincidiendo.</div>`;
+  $("#t-orig").textContent = d.texto_original;
+  $("#t-rx").textContent = d.texto_recibido;
+}
+$("#texto").addEventListener("input", () => { volteados.clear(); consultar(); });
+$("#limpiar").onclick = () => { volteados.clear(); consultar(); };
+consultar();
+</script>
+</body>
+</html>

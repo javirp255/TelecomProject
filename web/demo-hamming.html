@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo Hamming — corrige 1 bit</title>
+<style>
+  :root {
+    --bg: #f4f6f9; --panel: #fff; --borde: #e2e6ec; --texto: #18202a; --tenue: #5d6775;
+    --acento: #2457d6; --ok: #157f3b; --error: #c0262d; --aviso: #b25d06;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f1318; --panel: #171c23; --borde: #2a323d; --texto: #e6eaf0; --tenue: #9aa4b2;
+            --acento: #5b8cff; --ok: #4ccf7f; --error: #ff6b6b; --aviso: #f0a64a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--texto); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 24px 16px 60px; }
+  a { color: var(--acento); }
+  h1 { font-size: 22px; margin: 6px 0 4px; }
+  .sub { color: var(--tenue); margin: 0 0 18px; }
+  .card { background: var(--panel); border: 1px solid var(--borde); border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+  .card h2 { font-size: 15px; margin: 0 0 4px; }
+  .card p.n { margin: 0 0 12px; color: var(--tenue); font-size: 13.5px; }
+  input[type=text] { font: 16px var(--mono); padding: 8px 10px; border: 1px solid var(--borde); border-radius: 8px;
+                     background: var(--bg); color: var(--texto); width: 240px; }
+  button { font: inherit; padding: 8px 12px; border: 1px solid var(--borde); border-radius: 8px; background: var(--panel);
+           color: var(--texto); cursor: pointer; }
+  button:hover { border-color: var(--acento); }
+  .fila { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+  .byte { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .byte .ch { font: 600 18px var(--mono); height: 26px; }
+  .bits { display: flex; gap: 2px; }
+  .bit { width: 24px; height: 30px; border-radius: 4px; display: grid; place-items: center; font: 14px var(--mono);
+         background: color-mix(in srgb, var(--acento) 16%, transparent); border: 1px solid transparent; user-select: none; }
+  .bit.par { background: color-mix(in srgb, var(--aviso) 35%, transparent); font-weight: 700; margin-left: 4px; }
+  .clic { cursor: pointer; }
+  .clic:hover { border-color: var(--texto); }
+  .bit.flip { background: var(--error); color: #fff; }
+  .est { font-size: 12px; height: 18px; font-weight: 600; }
+  .est.ok { color: var(--ok); } .est.mal { color: var(--error); }
+  .calc { font: 11px var(--mono); color: var(--tenue); text-align: center; line-height: 1.3; }
+  .veredicto { padding: 12px 14px; border-radius: 8px; font-weight: 600; margin-top: 12px; }
+  .veredicto.ok { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
+  .veredicto.det { background: color-mix(in srgb, var(--error) 14%, transparent); color: var(--error); }
+  .veredicto.cuela { background: color-mix(in srgb, var(--aviso) 18%, transparent); color: var(--aviso); }
+  .cmp { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+  .cmp div { background: var(--bg); border: 1px solid var(--borde); border-radius: 8px; padding: 8px 10px; }
+  .cmp small { color: var(--tenue); display: block; }
+  .cmp b { font: 600 18px var(--mono); }
+  .leyenda { display: flex; gap: 14px; font-size: 12.5px; color: var(--tenue); margin-top: 8px; flex-wrap: wrap; }
+  .leyenda i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-right: 4px; }
+  ol { margin: 0; padding-left: 20px; color: var(--tenue); font-size: 13.5px; }
+  nav.demos { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  nav.demos a { padding: 4px 10px; border: 1px solid var(--borde); border-radius: 999px; text-decoration: none; font-size: 13px; color: var(--texto); }
+  nav.demos a.act { background: var(--acento); border-color: var(--acento); color: #fff; }
+  .tabla { display: inline-grid; gap: 2px; }
+  .tabla .fila-t { display: flex; gap: 2px; align-items: center; }
+  .rot { width: 34px; font: 600 15px var(--mono); text-align: center; }
+  .bit.col-mal { outline: 2px solid var(--error); }
+  .bit.fila-mal { outline: 2px solid var(--error); }
+  .bit.lrc { background: color-mix(in srgb, var(--violeta, #7445d6) 38%, transparent); font-weight: 700; }
+  .bit.vacio { background: transparent; border: 1px dashed var(--borde); }
+  .mk { width: 34px; font-size: 12px; font-weight: 700; text-align: center; }
+  .mk.ok { color: var(--ok); } .mk.mal { color: var(--error); }
+  .pos { font: 10px var(--mono); color: var(--tenue); text-align: center; }
+  .grupos { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; margin-top: 10px; }
+  .grupos div { border: 1px solid var(--borde); border-radius: 8px; padding: 8px 10px; font-size: 13px; background: var(--bg); }
+  .grupos .ok { border-color: var(--ok); } .grupos .mal { border-color: var(--error); }
+  .bit.hp { background: color-mix(in srgb, var(--aviso) 38%, transparent); font-weight: 700; }
+  .bit.hit { outline: 3px solid var(--ok); }
+</style>
+</head>
+<body>
+<main>
+  <nav class="demos"><a href="/">← Túnel</a><a href="/demo">VRC · paridad por fila</a><a href="/demo-lrc">LRC · paridad por columna</a><a href="/demo-2d">VRC + LRC juntos</a><a href="/demo-hamming" class="act">Hamming · corrige 1 bit</a></nav>
+  <h1>Hamming: detecta y corrige 1 bit</h1>
+  <p class="sub">A diferencia de VRC y LRC, Hamming no solo avisa que hay un error: dice <b>en qué posición</b> está y lo corrige, sin pedir retransmisión.</p>
+
+  <div class="card">
+    <h2>1 · Emisor: una letra</h2>
+    <p class="n">Los 8 bits de la letra (azul) se acomodan en una palabra de 12 posiciones. Los bits de paridad (naranja) ocupan las posiciones 1, 2, 4 y 8; cada uno vigila un grupo distinto de posiciones.</p>
+    <div class="fila" style="align-items:center">
+      <input type="text" id="texto" value="H" maxlength="1" spellcheck="false" autocomplete="off" style="width:70px;text-align:center">
+      <button id="limpiar" type="button">Quitar los errores</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>2 · Canal: haz clic en los bits para dañarlos</h2>
+    <div id="palabra"></div>
+    <div class="leyenda"><span><i style="background:color-mix(in srgb,var(--acento) 30%,transparent)"></i>dato</span>
+      <span><i style="background:color-mix(in srgb,var(--aviso) 45%,transparent)"></i>paridad (posiciones 1, 2, 4, 8)</span>
+      <span><i style="background:var(--error)"></i>bit dañado</span></div>
+  </div>
+
+  <div class="card">
+    <h2>3 · Receptor: revisa los 4 grupos</h2>
+    <p class="n">Cada bit de paridad revisa las posiciones que lo "incluyen" en binario. Si un grupo tiene cantidad impar de unos, falla. <b>Los números de los grupos que fallan se suman</b> y dan la posición del error (el síndrome).</p>
+    <div class="grupos" id="grupos"></div>
+    <div id="veredicto"></div>
+    <div class="cmp">
+      <div><small>Letra enviada</small><b id="c-orig"></b></div>
+      <div><small>Letra recuperada</small><b id="c-rx"></b></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Qué probar</h2>
+    <ol>
+      <li><b>1 bit dañado</b> (en cualquier posición, incluso uno de paridad): el síndrome apunta a ese bit y la letra se recupera sola.</li>
+      <li><b>2 bits dañados:</b> el síndrome apunta a una posición equivocada, Hamming "corrige" donde no hay error y la letra llega mal. Hamming no se da cuenta.</li>
+      <li>Por eso el túnel suma un CRC: si Hamming no alcanza, el CRC detecta y se pide retransmisión.</li>
+    </ol>
+  </div>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+let volteados = new Set();
+
+async function consultar() {
+  const r = await fetch("/api/demo/hamming", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ texto: $("#texto").value, volteados: [...volteados] }) });
+  const d = await r.json();
+  if (!r.ok) { $("#veredicto").innerHTML = `<div class="veredicto det">${d.error}</div>`; return; }
+  pintar(d);
+}
+function pintar(d) {
+  const fila = document.createElement("div"); fila.className = "bits"; fila.style.gap = "4px";
+  const hit = d.sindrome;
+  [...d.recibida].forEach((b, i) => {
+    const pos = i + 1;
+    const c = document.createElement("div"); c.className = "byte";
+    const e = document.createElement("div");
+    e.className = "bit clic " + (d.paridad.includes(pos) ? "hp" : "") + (volteados.has(pos) ? " flip" : "") + (hit === pos ? " hit" : "");
+    e.textContent = b; e.title = "Clic para dañar este bit";
+    e.onclick = () => { volteados.has(pos) ? volteados.delete(pos) : volteados.add(pos); consultar(); };
+    const p = document.createElement("div"); p.className = "pos"; p.textContent = pos;
+    c.append(e, p); fila.append(c);
+  });
+  $("#palabra").replaceChildren(fila);
+
+  $("#grupos").replaceChildren(...d.grupos.map(g => {
+    const x = document.createElement("div"); x.className = g.ok ? "ok" : "mal";
+    x.innerHTML = `<b>Paridad ${g.p}</b> ${g.ok ? "✓" : "✗"}<br>vigila: ${g.cubre.join(", ")}<br>${g.unos} unos (${g.ok ? "par" : "impar"})`;
+    return x;
+  }));
+
+  const v = $("#veredicto");
+  const falla = d.grupos.filter(g => !g.ok).map(g => g.p);
+  if (!d.volteados.length) v.innerHTML = `<div class="veredicto ok">Sin errores: los 4 grupos tienen cantidad par. Síndrome = 0.</div>`;
+  else if (d.volteados.length === 1) v.innerHTML = `<div class="veredicto ok">Fallan los grupos ${falla.join(" + ")} → síndrome = ${d.sindrome}. Hamming corrige la posición ${d.sindrome} y recupera la letra.</div>`;
+  else if (d.exito) v.innerHTML = `<div class="veredicto cuela">${d.volteados.length} bits dañados. Síndrome = ${d.sindrome}. Por casualidad la letra se recuperó.</div>`;
+  else v.innerHTML = `<div class="veredicto det">${d.volteados.length} bits dañados: el síndrome (${d.sindrome || 0}) ${d.sindrome ? "apunta a una posición equivocada" : "sale 0 y no ve el error"}. Hamming no puede corregir esto y la letra llega mal.</div>`;
+  $("#c-orig").textContent = d.char_original;
+  $("#c-rx").textContent = d.char_recuperado;
+}
+$("#texto").addEventListener("input", () => { volteados.clear(); consultar(); });
+$("#limpiar").onclick = () => { volteados.clear(); consultar(); };
+consultar();
+</script>
+</body>
+</html>
