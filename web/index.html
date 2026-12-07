@@ -269,12 +269,10 @@
 
           <div class="subtitulo">Perfil del canal</div>
           <div class="campo"><label for="c-medio">Medio de transmisión</label><select id="c-medio"></select></div>
-          <div class="dos">
-            <div class="campo"><label for="c-sentido">Sentido</label><select id="c-sentido"></select></div>
-            <div class="campo"><label for="c-sincronia">Sincronía</label><select id="c-sincronia"></select></div>
-          </div>
+          <div class="campo"><label for="c-sentido">Sentido</label><select id="c-sentido"></select></div>
           <p class="nota" id="ayuda-perfil"></p>
           <div class="metricas" id="stats-proxy"></div>
+          <div style="margin-top:8px"><button class="boton chico" type="button" id="btn-limpiar-stats">Limpiar contadores</button></div>
         </fieldset>
       </section>
     </div>
@@ -441,12 +439,7 @@ const AYUDA_SENTIDO = {
   "Half-Duplex": "Half-Duplex: ambos sentidos, pero uno a la vez.",
   "Full-Duplex": "Full-Duplex: ambos sentidos al mismo tiempo.",
 };
-const AYUDA_SINCRONIA = {
-  "Asíncrono": "Asíncrono: cada byte lleva bits de arranque y parada (más lento).",
-  "Síncrono": "Síncrono: bloques continuos sin bits extra.",
-  "Isócrono": "Isócrono: intervalos constantes, sin variación de retraso.",
-};
-const perfilLegible = (c) => `${NOMBRE_MEDIO[c.medio] || c.medio} · ${c.sentido} · ${c.sincronia}`;
+const perfilLegible = (c) => `${NOMBRE_MEDIO[c.medio] || c.medio} · ${c.sentido}`;
 
 function pintarCanal(c) {
   const poner = (id, v) => { if (document.activeElement !== $(id)) $(id).value = v; };
@@ -460,12 +453,10 @@ function pintarCanal(c) {
       .map(([k, v]) => el("option", { value: k, text: `${NOMBRE_MEDIO[k] || k} (${v.latencia_ms.toFixed(0)} ms)` })));
     $("#c-medio").append(grupo("Guiado", true), grupo("No guiado", false));
     $("#c-sentido").append(...op.sentidos.map(s => el("option", { value: s, text: s })));
-    $("#c-sincronia").append(...op.sincronias.map(s => el("option", { value: s, text: s })));
   }
   $("#c-medio").value = c.medio;
   $("#c-sentido").value = c.sentido;
-  $("#c-sincronia").value = c.sincronia;
-  $("#ayuda-perfil").textContent = `${AYUDA_SENTIDO[c.sentido] || ""} ${AYUDA_SINCRONIA[c.sincronia] || ""}`;
+  $("#ayuda-perfil").textContent = `${AYUDA_SENTIDO[c.sentido] || ""}`;
   etiquetasCanal();
 }
 function etiquetasCanal() {
@@ -500,8 +491,9 @@ async function enviarCanal(datos, forzar = false) {
 const leerCanal = () => ({ bits_error: +$("#c-bits").value, prob_perdida: $("#c-perdida").value / 100, retardo_fijo: $("#c-retardo").value / 1000 });
 ["#c-bits", "#c-perdida", "#c-retardo"].forEach(id =>
   $(id).addEventListener("input", () => { etiquetasCanal(); debounce(() => enviarCanal(leerCanal())); }));
+$("#btn-limpiar-stats").addEventListener("click", () => enviarCanal({ reiniciar_stats: true }, true));
 $$("[data-preset]").forEach(b => b.addEventListener("click", () => enviarCanal(ESCENARIOS[b.dataset.preset], true)));
-[["#c-medio", "medio"], ["#c-sentido", "sentido"], ["#c-sincronia", "sincronia"]].forEach(([id, clave]) =>
+[["#c-medio", "medio"], ["#c-sentido", "sentido"]].forEach(([id, clave]) =>
   $(id).addEventListener("change", () => enviarCanal({ [clave]: $(id).value }, true)));
 
 // ---------------------------------------------------------------- protección

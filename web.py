@@ -217,6 +217,9 @@ class Sistema:
                 c.sentido = d["sentido"]
             if d.get("sincronia") in P.SINCRONIAS.values():
                 c.sincronia = d["sincronia"]
+            if d.get("reiniciar_stats"):  # botón "Limpiar contadores": todo vuelve a 0
+                for k in c.stats:
+                    c.stats[k] = 0
             timeout = timeout_auto(c)
         for n in self.nodos.values():  # ARQ automático: el timeout acompaña a la latencia del canal
             n.timeout_seg = timeout

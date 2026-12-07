@@ -45,7 +45,7 @@ Se abre http://127.0.0.1:8000 con **Proxy + Nodo A + Nodo B** corriendo en el mi
 | Emisor / Receptor | alterna la vista; la topología muestra los puertos UDP y quién emite |
 | Enviar | texto o imagen (de `muestras/` o subida), sentido A→B o B→A |
 | Protección contra errores | **Sin protección** (por defecto) / **CRC** / **Hamming** / **CRC + Hamming**. VRC y LRC aparecen solos cuando existan en `errores.py` |
-| Canal ruidoso | ruido (bits dañados), pérdida y retraso, más los escenarios Limpio / 1 bit / 3 bits / Pérdida. Perfil del canal: medio (guiado: par trenzado, coaxial, fibra; no guiado: satélite, estación terrena, infrarrojo), sentido (Simplex / Half / Full-Duplex) y sincronía (Asíncrono / Síncrono / Isócrono) |
+| Canal ruidoso | ruido (bits dañados), pérdida y retraso, más los escenarios Limpio / 1 bit / 3 bits / Pérdida. Perfil del canal: medio (guiado: par trenzado, coaxial, fibra; no guiado: satélite, estación terrena, infrarrojo), sentido (Simplex / Half / Full-Duplex). La sincronía (Asíncrono / Síncrono / Isócrono) solo se cambia desde la consola del proxy (`sync a\|s\|i`) |
 | Monitor | 5 contadores (enviadas, corregidas, retransmitidas, perdidas, **llegaron dañadas**), barra de progreso y un registro en frases simples |
 | Lo que llegó | se compara con el original: en texto se marcan las letras alteradas; en imagen se muestran el original, la recibida y un mapa de píxeles dañados |
 
@@ -64,7 +64,7 @@ Sin protección, el receptor reemplaza los caracteres Base64 inválidos para pod
 La web ajusta sola lo técnico:
 - **Ruido:** afecta a la mitad de las tramas, en todos los modos, para que la comparación sea justa.
 - **ARQ:** ventana de 2 y un timeout que acompaña a la latencia del medio y al retraso.
-- **Canal inicial:** fibra óptica, Full-Duplex y Asíncrono.
+- **Canal inicial:** fibra óptica y Full-Duplex (la sincronía queda en Asíncrono; se cambia desde la consola).
 
 El jitter y el reordenamiento siguen disponibles desde la consola, en `proxy.py`.
 
