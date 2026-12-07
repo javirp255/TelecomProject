@@ -233,7 +233,7 @@
             <label for="inp-archivo">Subir imagen</label>
             <input type="file" id="inp-archivo" accept="image/*">
           </div>
-          <p class="nota">Se reduce a 128 px y se envía como BMP sin compresión: así cada bit dañado se ve como un píxel cambiado.</p>
+          <p class="nota">Se reduce a un máximo de 192 px y se envía como BMP sin compresión: así cada bit dañado se ve como un píxel cambiado.</p>
           <div id="info-imagen" class="nota"></div>
           <img id="previa-original" class="vista-previa oculto" alt="Imagen a enviar">
           <div style="margin-top:12px"><button class="boton primario" type="button" id="btn-imagen">Enviar imagen</button></div>
@@ -525,8 +525,11 @@ function explicacion(m) {
   if (!m.det.length && !m.ham) return "Los datos dañados llegan tal cual y se muestran así. El ARQ solo reenvía lo que se pierde: no tiene cómo saber si algo llegó dañado.";
   if (!m.det.length) return "Hamming corrige 1 bit dañado por trama sin reenviar. Con 2 o más bits se equivoca y la trama pasa dañada, porque nadie lo revisa.";
   const d = m.det.map(x => x.toUpperCase()).join("/");
-  if (!m.ham) return `${d} detecta las tramas dañadas y el receptor pide reenvío (NACK). No corrige: cada error cuesta una retransmisión.`;
-  return `Hamming corrige 1 bit sin reenviar. Si el daño es mayor, ${d} lo detecta y se pide reenvío. El mensaje siempre llega intacto.`;
+  const limite = m.det.includes("crc")
+    ? "El CRC-16 deja pasar muy pocos errores, así que casi siempre llega intacto."
+    : `Ojo: ${d} es un detector débil. Si se dañan varios bits de una forma que no cambia su paridad, el error pasa sin detectarse y llega dañado.`;
+  if (!m.ham) return `${d} detecta las tramas dañadas y el receptor pide reenvío (NACK). No corrige: cada error cuesta una retransmisión. ${limite}`;
+  return `Hamming corrige 1 bit sin reenviar. Si el daño es mayor, ${d} intenta detectarlo y se pide reenvío. ${limite}`;
 }
 
 function pintarProteccion(estado, nodo) {
@@ -704,7 +707,7 @@ function contar(e) {
 }
 
 // Une el ruido que aplicó el proxy con lo que aceptó el receptor:
-// una trama "dañada" es la que se aceptó con bits alterados que nadie corrigió bien.
+// una trama "dañada" es la que se aceptó con bits alterados que nadie corrigió bien (incluye lo que un detector débil no vio).
 function clasificar(e) {
   if (e.evento === "RUIDO") { ruidoPorSeq[e.seq] = e.bits; return; }
   if (e.evento !== "RX") return;
@@ -712,7 +715,8 @@ function clasificar(e) {
   delete ruidoPorSeq[e.seq];
   const aceptada = e.resultado === "ok" || e.resultado === "corregida";
   const bienCorregida = e.resultado === "corregida" && e.bitsRuido === 1;
-  e.danada = Boolean(aceptada && e.bitsRuido && !e.verificada && !bienCorregida);
+  // Una trama aceptada con ruido que nadie corrigió bien llegó dañada, aunque haya pasado por un detector (el detector no lo notó).
+  e.danada = Boolean(aceptada && e.bitsRuido && !bienCorregida);
 }
 function progreso(e) {
   const barra = $("#barra"), relleno = barra.firstElementChild;

@@ -58,7 +58,7 @@ Se abre http://127.0.0.1:8000 con **Proxy + Nodo A + Nodo B** corriendo en el mi
 | Hamming | corrige 1 bit sin reenviar; con 2 o más bits se equivoca y pasa dañado |
 | CRC + Hamming | corrige 1 bit y, si el daño es mayor, el CRC lo detecta y se reenvía; llega intacto |
 
-Las imágenes se reducen a 128 px y se envían como **BMP sin compresión**, así cada bit dañado se ve como un píxel cambiado. En un PNG o JPG comprimido, un solo bit suele dañar el archivo entero. Si el ruido alcanza el encabezado del BMP (los primeros bytes), la imagen no se puede abrir y la página lo explica.
+Las imágenes se reducen a un máximo de 192 px y se envían como **BMP sin compresión**, así cada bit dañado se ve como un píxel cambiado. En un PNG o JPG comprimido, un solo bit suele dañar el archivo entero. Si el ruido alcanza el encabezado del BMP (los primeros bytes), la imagen no se puede abrir y la página lo explica.
 Sin protección, el receptor reemplaza los caracteres Base64 inválidos para poder reconstruir el archivo *con* su daño, en vez de fallar.
 
 La web ajusta sola lo técnico:
@@ -204,4 +204,4 @@ Antes de empezar: proxy y Nodo B en Windows, Nodo A en la Mac (o los tres en loc
 ## Consejos para la demo
 
 - En la consola, con `medio satelite` sube el timeout del nodo (`timeout 1.5`); la web lo hace sola.
-- En la web, cualquier imagen sirve: se reduce a 128 px (unas 190 tramas). Con CRC y 3 bits de ruido tarda unos 3 a 5 s en localhost.
+- En la web, cualquier imagen sirve: se reduce a un máximo de 192 px (hasta unas 580 tramas). Con CRC y 3 bits de ruido tarda de 10 a 20 s en localhost.
