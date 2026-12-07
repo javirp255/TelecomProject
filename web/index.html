@@ -91,7 +91,7 @@
   @media (max-width: 420px) { .escenarios { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .subtitulo { font-size: 13px; font-weight: 600; margin: 18px 0 10px; padding-top: 14px; border-top: 1px solid var(--borde); }
   .dos { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .vista-previa { max-width: 100%; max-height: 150px; border-radius: 6px; border: 1px solid var(--borde); display: block; margin-top: 8px; }
+  .vista-previa { max-width: 100%; max-height: 280px; image-rendering: auto; cursor: zoom-in; border-radius: 6px; border: 1px solid var(--borde); display: block; margin-top: 8px; }
   .metricas { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 12px; }
   .metrica { background: var(--panel-2); border: 1px solid var(--borde); border-radius: 7px; padding: 6px 8px; }
   .metrica b { display: block; font-size: 16px; font-variant-numeric: tabular-nums; }
@@ -159,6 +159,18 @@
   @keyframes destello { from { background: color-mix(in srgb, var(--acento) 16%, transparent); } }
   .log-vacio { padding: 18px; text-align: center; color: var(--tenue); }
 
+  /* imágenes del resultado: una debajo de otra (grandes) y visor para ampliar */
+  .comparar.img, .comparar.img.tres { grid-template-columns: 1fr; }
+  .comparar.img img { cursor: zoom-in; }
+  .visor { position: fixed; inset: 0; z-index: 20; background: rgba(8, 11, 16, .88); display: flex; flex-direction: column;
+           align-items: center; justify-content: center; gap: 14px; padding: 20px; overflow: auto; }
+  .visor .fila-img { display: flex; gap: 18px; justify-content: center; align-items: flex-start; flex-wrap: wrap; width: 100%; }
+  .visor figure { margin: 0; text-align: center; color: #fff; }
+  .visor img { image-rendering: pixelated; border-radius: 6px; background: #222; display: block;
+               width: var(--lado, 60vh); max-width: 100%; height: auto; }
+  .visor figcaption { margin-top: 6px; font-size: 14px; }
+  .visor .cerrar { position: fixed; top: 14px; right: 18px; font-size: 14px; color: #fff; background: rgba(255,255,255,.15);
+                   border: 1px solid rgba(255,255,255,.4); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
   .toast { position: fixed; right: 16px; bottom: 16px; max-width: min(420px, calc(100vw - 32px)); background: var(--texto); color: var(--bg);
            padding: 10px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transform: translateY(8px); transition: .2s; pointer-events: none; z-index: 10; }
   .toast.ver { opacity: 1; transform: none; }
@@ -557,7 +569,7 @@ $("#btn-texto").addEventListener("click", async () => {
 });
 
 // ---- imágenes: se convierten a BMP (sin compresión) para que el daño se vea píxel a píxel
-const LADO_MAX = 128;
+const LADO_MAX = 192;
 let imagenLista = null;  // { blob, url, nombre }
 
 function canvasABMP(canvas) {
@@ -588,12 +600,15 @@ async function prepararImagen(blob, nombre) {
   const c = document.createElement("canvas");
   c.width = Math.max(1, Math.round(bmp.width * escala));
   c.height = Math.max(1, Math.round(bmp.height * escala));
-  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  const g = c.getContext("2d");
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";  // reducción suave, sin dientes de sierra
+  g.drawImage(bmp, 0, 0, c.width, c.height);
   const salida = canvasABMP(c);
   const nombreBmp = nombre.replace(/\.[^.]+$/, "") + ".bmp";
   imagenLista = { blob: salida, url: URL.createObjectURL(salida), nombre: nombreBmp };
   $("#previa-original").src = imagenLista.url;
   $("#previa-original").classList.remove("oculto");
+  $("#previa-original").onclick = () => abrirVisor([[imagenLista.url, "Imagen a enviar"]]);
   const tramas = Math.ceil(Math.ceil(salida.size / 3) * 4 / 256) + 1;
   $("#info-imagen").textContent = `${nombreBmp} · ${c.width}×${c.height} px · ${kb(salida.size)} · ${tramas} tramas`;
 }
@@ -769,6 +784,21 @@ async function compararImagenes(urlOriginal, urlRecibida) {
   return { distintos, total: w * h, mapa: c.toDataURL() };
 }
 
+// Visor: amplía las imágenes para compararlas con claridad (clic en cualquiera; Esc o clic fuera para cerrar)
+function abrirVisor(items) {
+  const n = items.length;
+  const lado = n >= 3 ? "min(30vw, 62vh)" : "min(44vw, 72vh)";
+  const cerrar = () => { visor.remove(); document.removeEventListener("keydown", tecla); };
+  const tecla = (ev) => { if (ev.key === "Escape") cerrar(); };
+  const visor = el("div", { class: "visor", role: "dialog", "aria-label": "Comparación ampliada" },
+    el("button", { class: "cerrar", type: "button", text: "Cerrar ✕" }),
+    el("div", { class: "fila-img", style: `--lado:${lado}` },
+      ...items.map(([url, cap]) => el("figure", {}, el("img", { src: url, alt: cap }), el("figcaption", { text: cap })))));
+  visor.addEventListener("click", (ev) => { if (!ev.target.closest("img")) cerrar(); });
+  document.addEventListener("keydown", tecla);
+  document.body.append(visor);
+}
+
 async function mostrarRecepcion(e) {
   const orig = originales[e.id_tx];
   const pie = el("p", { class: "nota", text: `Recibido por ${nombreCorto(e.nodo)} en ${e.segundos} s` });
@@ -789,7 +819,8 @@ async function mostrarRecepcion(e) {
   if (orig?.tipo !== "imagen") {  // no la envió este navegador: se muestra sin comparar
     const f = fig(src, "Recibida");
     f.querySelector("img").onerror = () => f.replaceWith(veredicto(false, ilegible));
-    $("#resultado").replaceChildren(el("div", { class: "comparar uno" }, f), pie);
+    f.querySelector("img").addEventListener("click", () => abrirVisor([[src, "Recibida"]]));
+    $("#resultado").replaceChildren(el("div", { class: "comparar uno img" }, f), pie);
     return;
   }
   try {
@@ -797,8 +828,14 @@ async function mostrarRecepcion(e) {
     const pct = 100 * r.distintos / r.total;
     const figs = [fig(orig.url, "Original"), fig(src, "Recibida")];
     if (r.distintos) figs.push(fig(r.mapa, "Píxeles dañados (rojo)"));
+    const items = [[orig.url, "Original (enviada)"], [src, "Recibida"]];
+    if (r.distintos) items.push([r.mapa, "Píxeles dañados (rojo)"]);
+    const rejilla = el("div", { class: "comparar img" + (r.distintos ? " tres" : "") }, ...figs);
+    rejilla.addEventListener("click", (ev) => { if (ev.target.tagName === "IMG") abrirVisor(items); });
+    const ampliar = el("button", { class: "boton", type: "button", text: "🔍 Ampliar y comparar" });
+    ampliar.addEventListener("click", () => abrirVisor(items));
     $("#resultado").replaceChildren(
-      el("div", { class: "comparar" + (r.distintos ? " tres" : "") }, ...figs),
+      rejilla, ampliar,
       r.distintos
         ? veredicto(false, `${r.distintos} de ${r.total} píxeles dañados (${pct < 1 ? pct.toFixed(2) : pct.toFixed(1)} %)`)
         : veredicto(true, "Idéntica al original, píxel por píxel"),
