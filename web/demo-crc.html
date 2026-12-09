@@ -84,7 +84,7 @@
 </head>
 <body>
 <main>
-  <nav class="demos"><a href="/">← Túnel</a><a href="/demo">VRC · paridad por fila</a><a href="/demo-lrc">LRC · paridad por columna</a><a href="/demo-crc" class="act">CRC · división módulo 2</a><a href="/demo-hamming">Hamming · corrige 1 bit</a></nav>
+  <nav class="demos"><a href="/">← Simulación de envío UDP</a><a href="/demo">VRC · paridad por fila</a><a href="/demo-lrc">LRC · paridad por columna</a><a href="/demo-crc" class="act">CRC · división módulo 2</a><a href="/demo-hamming">Hamming · corrige 1 bit</a></nav>
   <h1>CRC: el residuo de una división</h1>
   <p class="sub">El mensaje se divide (módulo 2, con XOR) entre un <b>generador</b> fijo. El <b>residuo</b> se pega al final del mensaje. El receptor repite la división: si su residuo no coincide con el que llegó, hubo error. Aquí se usa CRC-4 con generador <code id="gen"></code>; el túnel real usa CRC-16.</p>
 
