@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo CRC — división módulo 2</title>
+<style>
+  :root {
+    --bg: #0b0d0c; --panel: #151918; --panel-2: #1b201e; --borde: #2c3330;
+    --texto: #f4f6f5; --tenue: #a3adaa; --acento: #3ecf8e; --acento-texto: #06130d;
+    --ok: #4ade80; --aviso: #e0a526; --error: #ff6b6b; --violeta: #8ee0b8; --gris: #7d8884;
+    --sombra: none; --radio: 10px;
+    --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+  }
+  body { color-scheme: dark; }
+  :root[data-tema="claro"] {
+    --bg: #f4f7f5; --panel: #ffffff; --panel-2: #f1f5f3; --borde: #d5ddd9;
+    --texto: #16201c; --tenue: #5a6762; --acento: #12935c; --acento-texto: #ffffff;
+    --ok: #12803f; --aviso: #a86a00; --error: #c0262d; --violeta: #0d7a52; --gris: #7b8782;
+  }
+  :root[data-tema="claro"] body { color-scheme: light; }
+  #btn-tema { position: fixed; top: 10px; right: 12px; z-index: 30; padding: 6px 12px; border-radius: 999px;
+              border: 1px solid var(--borde); background: var(--panel); color: var(--texto); cursor: pointer; font: 13px system-ui, sans-serif; }
+  body { padding-top: 42px; }
+  #btn-tema:hover { border-color: var(--acento); }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--texto); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 24px 16px 60px; }
+  a { color: var(--acento); }
+  h1 { font-size: 22px; margin: 6px 0 4px; }
+  .sub { color: var(--tenue); margin: 0 0 18px; }
+  .card { background: var(--panel); border: 1px solid var(--borde); border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+  .card h2 { font-size: 15px; margin: 0 0 4px; }
+  .card p.n { margin: 0 0 12px; color: var(--tenue); font-size: 13.5px; }
+  input[type=text] { font: 16px var(--mono); padding: 8px 10px; border: 1px solid var(--borde); border-radius: 8px;
+                     background: var(--bg); color: var(--texto); width: 240px; }
+  button { font: inherit; padding: 8px 12px; border: 1px solid var(--borde); border-radius: 8px; background: var(--panel);
+           color: var(--texto); cursor: pointer; }
+  button:hover { border-color: var(--acento); }
+  .fila { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+  .byte { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .byte .ch { font: 600 18px var(--mono); height: 26px; }
+  .bits { display: flex; gap: 2px; }
+  .bit { width: 24px; height: 30px; border-radius: 4px; display: grid; place-items: center; font: 14px var(--mono);
+         background: color-mix(in srgb, var(--acento) 16%, transparent); border: 1px solid transparent; user-select: none; }
+  .bit.par { background: color-mix(in srgb, var(--aviso) 35%, transparent); font-weight: 700; margin-left: 4px; }
+  .clic { cursor: pointer; }
+  .clic:hover { border-color: var(--texto); }
+  .bit.flip { background: var(--error); color: #fff; }
+  .est { font-size: 12px; height: 18px; font-weight: 600; }
+  .est.ok { color: var(--ok); } .est.mal { color: var(--error); }
+  .calc { font: 11px var(--mono); color: var(--tenue); text-align: center; line-height: 1.3; }
+  .veredicto { padding: 12px 14px; border-radius: 8px; font-weight: 600; margin-top: 12px; }
+  .veredicto.ok { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
+  .veredicto.det { background: color-mix(in srgb, var(--error) 14%, transparent); color: var(--error); }
+  .veredicto.cuela { background: color-mix(in srgb, var(--aviso) 18%, transparent); color: var(--aviso); }
+  .cmp { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+  .cmp div { background: var(--bg); border: 1px solid var(--borde); border-radius: 8px; padding: 8px 10px; }
+  .cmp small { color: var(--tenue); display: block; }
+  .cmp b { font: 600 18px var(--mono); }
+  .leyenda { display: flex; gap: 14px; font-size: 12.5px; color: var(--tenue); margin-top: 8px; flex-wrap: wrap; }
+  .leyenda i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-right: 4px; }
+  ol { margin: 0; padding-left: 20px; color: var(--tenue); font-size: 13.5px; }
+  nav.demos { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  nav.demos a { padding: 4px 10px; border: 1px solid var(--borde); border-radius: 999px; text-decoration: none; font-size: 13px; color: var(--texto); }
+  nav.demos a.act { background: var(--acento); border-color: var(--acento); color: var(--acento-texto); }
+  .tabla { display: inline-grid; gap: 2px; }
+  .tabla .fila-t { display: flex; gap: 2px; align-items: center; }
+  .rot { width: 34px; font: 600 15px var(--mono); text-align: center; }
+  .bit.col-mal { outline: 2px solid var(--error); }
+  .bit.fila-mal { outline: 2px solid var(--error); }
+  .bit.lrc { background: color-mix(in srgb, var(--violeta, #7445d6) 38%, transparent); font-weight: 700; }
+  .bit.vacio { background: transparent; border: 1px dashed var(--borde); }
+  .mk { width: 34px; font-size: 12px; font-weight: 700; text-align: center; }
+  .mk.ok { color: var(--ok); } .mk.mal { color: var(--error); }
+  .pos { font: 10px var(--mono); color: var(--tenue); text-align: center; }
+  .grupos { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; margin-top: 10px; }
+  .grupos div { border: 1px solid var(--borde); border-radius: 8px; padding: 8px 10px; font-size: 13px; background: var(--bg); }
+  .grupos .ok { border-color: var(--ok); } .grupos .mal { border-color: var(--error); }
+  .bit.hp { background: color-mix(in srgb, var(--aviso) 38%, transparent); font-weight: 700; }
+  .bit.hit { outline: 3px solid var(--ok); }
+</style>
+<script>try{const t=localStorage.getItem("tema");if(t==="claro")document.documentElement.dataset.tema="claro";}catch(e){}</script>
+</head>
+<body>
+<main>
+  <nav class="demos"><a href="/">← Túnel</a><a href="/demo">VRC · paridad por fila</a><a href="/demo-lrc">LRC · paridad por columna</a><a href="/demo-crc" class="act">CRC · división módulo 2</a><a href="/demo-hamming">Hamming · corrige 1 bit</a></nav>
+  <h1>CRC: el residuo de una división</h1>
+  <p class="sub">El mensaje se divide (módulo 2, con XOR) entre un <b>generador</b> fijo. El <b>residuo</b> se pega al final del mensaje. El receptor repite la división: si su residuo no coincide con el que llegó, hubo error. Aquí se usa CRC-4 con generador <code id="gen"></code>; el túnel real usa CRC-16.</p>
+
+  <div class="card">
+    <h2>1 · Emisor: elige un texto</h2>
+    <p class="n">Azul: los datos. Ocre: el CRC que se agrega al final.</p>
+    <div class="fila" style="align-items:center">
+      <input type="text" id="texto" value="HOLA" maxlength="8" spellcheck="false" autocomplete="off">
+      <button id="limpiar" type="button">Quitar los errores</button>
+    </div>
+    <div class="cmp"><div><small>Bits de datos</small><b id="bits-datos" style="font-size:12px;word-break:break-all"></b></div>
+      <div><small>CRC calculado por el emisor</small><b id="crc-env"></b></div></div>
+  </div>
+
+  <div class="card">
+    <h2>2 · Canal y receptor: haz clic en los bits para dañarlos</h2>
+    <p class="n">Lo que ves es lo que <b>llegó</b>. El receptor divide otra vez los datos recibidos y compara su residuo con el CRC que llegó.</p>
+    <div id="tabla"></div>
+    <div class="cmp"><div><small>CRC que llegó</small><b id="crc-rx"></b></div>
+      <div><small>CRC recalculado por el receptor</small><b id="crc-calc"></b></div></div>
+    <div id="veredicto"></div>
+    <div class="cmp">
+      <div><small>Texto enviado</small><b id="t-orig"></b></div>
+      <div><small>Texto recibido</small><b id="t-rx"></b></div>
+    </div>
+  </div>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+let volteados = new Set();
+
+async function consultar() {
+  const r = await fetch("/api/demo/crc", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ texto: $("#texto").value, volteados: [...volteados] }) });
+  const d = await r.json();
+  if (!r.ok) { $("#veredicto").innerHTML = `<div class="veredicto det">${d.error}</div>`; return; }
+  pintar(d);
+}
+function celda(txt, cls, idx) {
+  const e = document.createElement("div");
+  e.className = `bit ${cls} clic` + (volteados.has(idx) ? " flip" : "");
+  e.textContent = txt; e.title = "Clic para dañar este bit";
+  e.onclick = () => { volteados.has(idx) ? volteados.delete(idx) : volteados.add(idx); consultar(); };
+  return e;
+}
+function fila(etq, celdas) {
+  const r = document.createElement("div"); r.className = "fila-t";
+  const l = document.createElement("div"); l.className = "rot"; l.textContent = etq; r.append(l, ...celdas);
+  return r;
+}
+function pintar(d) {
+  $("#gen").textContent = d.generador;
+  $("#bits-datos").textContent = d.bits_datos;
+  $("#crc-env").textContent = d.crc_enviado;
+  const t = document.createElement("div"); t.className = "tabla";
+  d.filas.forEach((f, i) => t.append(fila(f.char, [...f.datos].map((b, k) => celda(b, "", 8 * i + k)))));
+  const n = d.filas.length;
+  const cr = fila("CRC", [...d.crc_recibido].map((b, k) => celda(b, "lrc", 8 * n + k)));
+  cr.querySelector(".rot").style.fontSize = "11px";
+  t.append(cr);
+  $("#tabla").replaceChildren(t);
+  $("#crc-rx").textContent = d.crc_recibido;
+  $("#crc-calc").textContent = d.crc_calculado;
+  const v = $("#veredicto");
+  if (!d.hay_error) v.innerHTML = `<div class="veredicto ok">Sin errores: el residuo coincide.</div>`;
+  else if (d.detectado) v.innerHTML = `<div class="veredicto det">Error detectado: el residuo recalculado (${d.crc_calculado}) no coincide con el que llegó (${d.crc_recibido}). El CRC no sabe qué bit falló, así que se pediría retransmisión.</div>`;
+  else v.innerHTML = `<div class="veredicto cuela">Hubo bits dañados, pero el CRC NO lo detectó: el daño produjo justo un mensaje con el mismo residuo. Con CRC-4 es posible; con CRC-16 es mucho más raro.</div>`;
+  $("#t-orig").textContent = d.texto_original;
+  $("#t-rx").textContent = d.texto_recibido;
+}
+$("#texto").addEventListener("input", () => { volteados.clear(); consultar(); });
+$("#limpiar").onclick = () => { volteados.clear(); consultar(); };
+consultar();
+</script>
+<script>
+(() => {
+  const b = document.createElement("button");
+  b.id = "btn-tema"; b.type = "button";
+  const pintar = () => { const c = document.documentElement.dataset.tema === "claro"; b.textContent = c ? "🌙 Modo oscuro" : "☀ Modo claro"; };
+  b.onclick = () => {
+    const c = document.documentElement.dataset.tema === "claro";
+    if (c) delete document.documentElement.dataset.tema; else document.documentElement.dataset.tema = "claro";
+    try { localStorage.setItem("tema", c ? "oscuro" : "claro"); } catch (e) {}
+    pintar();
+  };
+  pintar(); document.body.append(b);
+})();
+</script>
+</body>
+</html>

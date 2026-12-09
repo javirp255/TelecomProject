@@ -343,41 +343,34 @@ def demo_vrc(d: Dict[str, Any]) -> Dict[str, Any]:
 
 
 
-def demo_2d(d: Dict[str, Any]) -> Dict[str, Any]:
+def demo_crc(d: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Demostración de VRC (filas) + LRC (columnas) con el código real de errores.py.
-    Secuencia transmitida: por cada byte 8 datos + 1 VRC (9 celdas), y al final la
-    fila LRC de 8 celdas. Índice de celda = 9*fila + columna (la fila LRC es la última).
+    Demostración de CRC (división módulo 2) con calcular_crc/verificar_crc de errores.py.
+    Secuencia transmitida: los bits de datos y al final el CRC de 4 bits (generador 10011).
+    Índice de celda = 8*fila + columna (el CRC es la última fila).
     """
     texto = str(d.get("texto", ""))
     if not texto or len(E.texto_a_bits(texto)) > 8 * 8:
         raise ValueError("Escribe entre 1 y 8 caracteres (solo ASCII)")
+    generador = "10011"
     bits = E.texto_a_bits(texto)
-    vrc = E.calcular_vrc(bits)
-    lrc = E.calcular_lrc(bits)
-    n = len(vrc)
-    enviado = "".join(bits[8 * i:8 * i + 8] + vrc[i] for i in range(n)) + lrc
+    crc = E.calcular_crc(bits, generador)
+    n = len(bits) // 8
+    enviado = bits + crc
     volteados = sorted({int(i) for i in d.get("volteados", []) if 0 <= int(i) < len(enviado)})
     recibido = enviado
     for i in volteados:
         recibido = E.voltear_bit(recibido, i)
-    datos_rx = "".join(recibido[9 * i:9 * i + 8] for i in range(n))
-    vrc_rx = "".join(recibido[9 * i + 8] for i in range(n))
-    lrc_rx = recibido[9 * n:9 * n + 8]
-    vrc_calc, lrc_calc = E.calcular_vrc(datos_rx), E.calcular_lrc(datos_rx)
-    filas = [{"datos": recibido[9 * i:9 * i + 8], "vrc": vrc_rx[i], "vrc_calc": vrc_calc[i],
-              "char": texto[i] if i < len(texto) else "?", "ok": vrc_rx[i] == vrc_calc[i]} for i in range(n)]
-    columnas = [{"lrc": lrc_rx[k], "lrc_calc": lrc_calc[k], "ok": lrc_rx[k] == lrc_calc[k]} for k in range(8)]
-    det_vrc = not E.verificar_vrc(datos_rx, vrc_rx)
-    det_lrc = not E.verificar_lrc(datos_rx, lrc_rx)
+    datos_rx, crc_rx = recibido[:8 * n], recibido[8 * n:]
     try:
         texto_rx = E.bits_a_texto(datos_rx)
     except Exception:
         texto_rx = "(bytes no válidos)"
-    return {"filas": filas, "columnas": columnas, "volteados": volteados,
-            "det_vrc": det_vrc, "det_lrc": det_lrc,
+    return {"generador": generador, "bits_datos": bits, "crc_enviado": crc,
+            "filas": [{"datos": datos_rx[8 * i:8 * i + 8], "char": texto[i] if i < len(texto) else "?"} for i in range(n)],
+            "crc_recibido": crc_rx, "crc_calculado": E.calcular_crc(datos_rx, generador),
+            "volteados": volteados, "detectado": not E.verificar_crc(datos_rx, crc_rx, generador),
             "hay_error": recibido != enviado,
-            "datos_dañados": datos_rx != bits,
             "texto_original": texto, "texto_recibido": texto_rx}
 
 
@@ -488,7 +481,7 @@ class Manejador(BaseHTTPRequestHandler):
         ruta = urlparse(self.path).path
         if ruta in ("/", "/index.html"):
             self._archivo(CARPETA_WEB / "index.html")
-        elif ruta in ("/demo", "/demo-lrc", "/demo-2d", "/demo-hamming"):
+        elif ruta in ("/demo", "/demo-lrc", "/demo-crc", "/demo-hamming"):
             self._archivo(CARPETA_WEB / (ruta[1:] + ".html"))
         elif ruta == "/api/estado":
             self._json(self.sistema.estado())
@@ -533,8 +526,8 @@ class Manejador(BaseHTTPRequestHandler):
         ruta = urlparse(self.path).path
         s = self.sistema
         try:
-            if ruta in ("/api/demo/vrc", "/api/demo/lrc", "/api/demo/2d", "/api/demo/hamming"):
-                f = {"vrc": demo_vrc, "lrc": demo_lrc, "2d": demo_2d, "hamming": demo_hamming}[ruta.rsplit("/", 1)[1]]
+            if ruta in ("/api/demo/vrc", "/api/demo/lrc", "/api/demo/crc", "/api/demo/hamming"):
+                f = {"vrc": demo_vrc, "lrc": demo_lrc, "crc": demo_crc, "hamming": demo_hamming}[ruta.rsplit("/", 1)[1]]
                 self._json(f(self._leer_json()))
                 return
             if ruta == "/api/canal":

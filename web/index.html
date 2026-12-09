@@ -6,20 +6,23 @@
 <title>Túnel UDP Confiable</title>
 <style>
   :root {
-    --bg: #f4f6f9; --panel: #ffffff; --panel-2: #f8f9fb; --borde: #e2e6ec;
-    --texto: #18202a; --tenue: #5d6775; --acento: #2457d6; --acento-texto: #ffffff;
-    --ok: #157f3b; --aviso: #b25d06; --error: #c0262d; --violeta: #7445d6; --gris: #6b7280;
-    --sombra: 0 1px 2px rgba(16, 24, 40, .06); --radio: 10px;
+    --bg: #0b0d0c; --panel: #151918; --panel-2: #1b201e; --borde: #2c3330;
+    --texto: #f4f6f5; --tenue: #a3adaa; --acento: #3ecf8e; --acento-texto: #06130d;
+    --ok: #4ade80; --aviso: #e0a526; --error: #ff6b6b; --violeta: #8ee0b8; --gris: #7d8884;
+    --sombra: none; --radio: 10px;
     --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
   }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #0f1318; --panel: #171c23; --panel-2: #1c222b; --borde: #2a323d;
-      --texto: #e6eaf0; --tenue: #9aa4b2; --acento: #5b8cff; --acento-texto: #0b1020;
-      --ok: #4ccf7f; --aviso: #f0a64a; --error: #ff6b6b; --violeta: #a98bff; --gris: #9aa4b2;
-      --sombra: none;
-    }
+  body { color-scheme: dark; }
+  :root[data-tema="claro"] {
+    --bg: #f4f7f5; --panel: #ffffff; --panel-2: #f1f5f3; --borde: #d5ddd9;
+    --texto: #16201c; --tenue: #5a6762; --acento: #12935c; --acento-texto: #ffffff;
+    --ok: #12803f; --aviso: #a86a00; --error: #c0262d; --violeta: #0d7a52; --gris: #7b8782;
   }
+  :root[data-tema="claro"] body { color-scheme: light; }
+  #btn-tema { position: fixed; top: 10px; right: 12px; z-index: 30; padding: 6px 12px; border-radius: 999px;
+              border: 1px solid var(--borde); background: var(--panel); color: var(--texto); cursor: pointer; font: 13px system-ui, sans-serif; }
+  body { padding-top: 42px; }
+  #btn-tema:hover { border-color: var(--acento); }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--texto);
          font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
@@ -176,6 +179,7 @@
   .toast.ver { opacity: 1; transform: none; }
   .toast.error { background: var(--error); color: #fff; }
 </style>
+<script>try{const t=localStorage.getItem("tema");if(t==="claro")document.documentElement.dataset.tema="claro";}catch(e){}</script>
 </head>
 <body data-rol="emisor">
 <div class="envoltura">
@@ -877,6 +881,20 @@ function conectar() {
   await refrescar(true);
   conectar();
   setInterval(() => refrescar(false), 1500);
+})();
+</script>
+<script>
+(() => {
+  const b = document.createElement("button");
+  b.id = "btn-tema"; b.type = "button";
+  const pintar = () => { const c = document.documentElement.dataset.tema === "claro"; b.textContent = c ? "🌙 Modo oscuro" : "☀ Modo claro"; };
+  b.onclick = () => {
+    const c = document.documentElement.dataset.tema === "claro";
+    if (c) delete document.documentElement.dataset.tema; else document.documentElement.dataset.tema = "claro";
+    try { localStorage.setItem("tema", c ? "oscuro" : "claro"); } catch (e) {}
+    pintar();
+  };
+  pintar(); document.body.append(b);
 })();
 </script>
 </body>

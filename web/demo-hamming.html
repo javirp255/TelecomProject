@@ -6,14 +6,23 @@
 <title>Demo Hamming — corrige 1 bit</title>
 <style>
   :root {
-    --bg: #f4f6f9; --panel: #fff; --borde: #e2e6ec; --texto: #18202a; --tenue: #5d6775;
-    --acento: #2457d6; --ok: #157f3b; --error: #c0262d; --aviso: #b25d06;
-    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --bg: #0b0d0c; --panel: #151918; --panel-2: #1b201e; --borde: #2c3330;
+    --texto: #f4f6f5; --tenue: #a3adaa; --acento: #3ecf8e; --acento-texto: #06130d;
+    --ok: #4ade80; --aviso: #e0a526; --error: #ff6b6b; --violeta: #8ee0b8; --gris: #7d8884;
+    --sombra: none; --radio: 10px;
+    --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
   }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg: #0f1318; --panel: #171c23; --borde: #2a323d; --texto: #e6eaf0; --tenue: #9aa4b2;
-            --acento: #5b8cff; --ok: #4ccf7f; --error: #ff6b6b; --aviso: #f0a64a; }
+  body { color-scheme: dark; }
+  :root[data-tema="claro"] {
+    --bg: #f4f7f5; --panel: #ffffff; --panel-2: #f1f5f3; --borde: #d5ddd9;
+    --texto: #16201c; --tenue: #5a6762; --acento: #12935c; --acento-texto: #ffffff;
+    --ok: #12803f; --aviso: #a86a00; --error: #c0262d; --violeta: #0d7a52; --gris: #7b8782;
   }
+  :root[data-tema="claro"] body { color-scheme: light; }
+  #btn-tema { position: fixed; top: 10px; right: 12px; z-index: 30; padding: 6px 12px; border-radius: 999px;
+              border: 1px solid var(--borde); background: var(--panel); color: var(--texto); cursor: pointer; font: 13px system-ui, sans-serif; }
+  body { padding-top: 42px; }
+  #btn-tema:hover { border-color: var(--acento); }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--texto); font: 15px/1.5 system-ui, sans-serif; }
   main { max-width: 980px; margin: 0 auto; padding: 24px 16px 60px; }
@@ -54,7 +63,7 @@
   ol { margin: 0; padding-left: 20px; color: var(--tenue); font-size: 13.5px; }
   nav.demos { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
   nav.demos a { padding: 4px 10px; border: 1px solid var(--borde); border-radius: 999px; text-decoration: none; font-size: 13px; color: var(--texto); }
-  nav.demos a.act { background: var(--acento); border-color: var(--acento); color: #fff; }
+  nav.demos a.act { background: var(--acento); border-color: var(--acento); color: var(--acento-texto); }
   .tabla { display: inline-grid; gap: 2px; }
   .tabla .fila-t { display: flex; gap: 2px; align-items: center; }
   .rot { width: 34px; font: 600 15px var(--mono); text-align: center; }
@@ -71,10 +80,11 @@
   .bit.hp { background: color-mix(in srgb, var(--aviso) 38%, transparent); font-weight: 700; }
   .bit.hit { outline: 3px solid var(--ok); }
 </style>
+<script>try{const t=localStorage.getItem("tema");if(t==="claro")document.documentElement.dataset.tema="claro";}catch(e){}</script>
 </head>
 <body>
 <main>
-  <nav class="demos"><a href="/">← Túnel</a><a href="/demo">VRC · paridad por fila</a><a href="/demo-lrc">LRC · paridad por columna</a><a href="/demo-2d">VRC + LRC juntos</a><a href="/demo-hamming" class="act">Hamming · corrige 1 bit</a></nav>
+  <nav class="demos"><a href="/">← Túnel</a><a href="/demo">VRC · paridad por fila</a><a href="/demo-lrc">LRC · paridad por columna</a><a href="/demo-crc">CRC · división módulo 2</a><a href="/demo-hamming" class="act">Hamming · corrige 1 bit</a></nav>
   <h1>Hamming: detecta y corrige 1 bit</h1>
   <p class="sub">A diferencia de VRC y LRC, Hamming no solo avisa que hay un error: dice <b>en qué posición</b> está y lo corrige, sin pedir retransmisión.</p>
 
@@ -106,14 +116,6 @@
     </div>
   </div>
 
-  <div class="card">
-    <h2>Qué probar</h2>
-    <ol>
-      <li><b>1 bit dañado</b> (en cualquier posición, incluso uno de paridad): el síndrome apunta a ese bit y la letra se recupera sola.</li>
-      <li><b>2 bits dañados:</b> el síndrome apunta a una posición equivocada, Hamming "corrige" donde no hay error y la letra llega mal. Hamming no se da cuenta.</li>
-      <li>Por eso el túnel suma un CRC: si Hamming no alcanza, el CRC detecta y se pide retransmisión.</li>
-    </ol>
-  </div>
 </main>
 
 <script>
@@ -160,6 +162,20 @@ function pintar(d) {
 $("#texto").addEventListener("input", () => { volteados.clear(); consultar(); });
 $("#limpiar").onclick = () => { volteados.clear(); consultar(); };
 consultar();
+</script>
+<script>
+(() => {
+  const b = document.createElement("button");
+  b.id = "btn-tema"; b.type = "button";
+  const pintar = () => { const c = document.documentElement.dataset.tema === "claro"; b.textContent = c ? "🌙 Modo oscuro" : "☀ Modo claro"; };
+  b.onclick = () => {
+    const c = document.documentElement.dataset.tema === "claro";
+    if (c) delete document.documentElement.dataset.tema; else document.documentElement.dataset.tema = "claro";
+    try { localStorage.setItem("tema", c ? "oscuro" : "claro"); } catch (e) {}
+    pintar();
+  };
+  pintar(); document.body.append(b);
+})();
 </script>
 </body>
 </html>
