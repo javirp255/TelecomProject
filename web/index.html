@@ -50,7 +50,13 @@
   @media (max-width: 1100px) { .grilla { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 740px) { .grilla { grid-template-columns: minmax(0, 1fr); } }
   body[data-rol="receptor"] .solo-emisor { display: none; }
-  body[data-rol="receptor"] #col-resultado { order: -1; }
+  body[data-rol="receptor"] #col-resultado { order: -1; grid-column: span 2; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  @media (max-width: 740px) { body[data-rol="receptor"] #col-resultado { grid-column: auto; } }
+  @media (max-width: 560px) { body[data-rol="receptor"] #col-resultado { grid-template-columns: minmax(0, 1fr); } }
+  body[data-rol="emisor"] .solo-receptor { display: none; }
+
+  /* panel Original (pestaña Receptor) */
+  .original-img { width: 100%; border-radius: 6px; border: 1px solid var(--borde); background: var(--panel-2); image-rendering: pixelated; cursor: zoom-in; display: block; }
 
   /* topología */
   .topologia { display: flex; align-items: stretch; gap: 10px; margin-bottom: 14px; overflow-x: auto; }
@@ -202,8 +208,8 @@
 
   <main class="grilla">
     <!-- Columna 1: enviar + errores -->
-    <div class="columna">
-      <section class="card solo-emisor">
+    <div class="columna solo-emisor">
+      <section class="card">
         <h2>Enviar</h2>
         <div class="campo" id="campo-sentido">
           <label for="sel-sentido">Sentido</label>
@@ -282,10 +288,14 @@
     </div>
 
     <!-- Columna 3: resultado -->
-    <div class="columna" id="col-resultado">
+    <div class="columna solo-receptor" id="col-resultado">
       <section class="card">
         <h2>Lo que llegó</h2>
         <div id="resultado"><div class="resultado-vacio">Todavía no llega nada. Envía un texto o una imagen.</div></div>
+      </section>
+      <section class="card">
+        <h2>Original</h2>
+        <div id="original"><div class="resultado-vacio">Aquí verás lo que se envió, sin errores.</div></div>
       </section>
     </div>
   </main>
@@ -369,6 +379,14 @@ $$(".segmentado button").forEach(b => b.addEventListener("click", () => ponerRol
 // ---------------------------------------------------------------- estado
 const emisorActual = () => !ESTADO ? null : ESTADO.modo === "local" ? ($("#sel-sentido").value || "Nodo-A") : ESTADO.nodos[0].nombre;
 
+// IP:puerto UDP del nodo del otro equipo. Con el proxy aquí, es el que el proxy tiene registrado;
+// si no, se asume que está donde corre el proxy (puertos fijos: A = 9002, B = 9001).
+function dirOtroNodo(propio) {
+  const esA = propio.nombre === "Nodo-A";
+  if (ESTADO.proxy) return esA ? ESTADO.proxy.nodo_b : ESTADO.proxy.nodo_a;
+  return `${(ESTADO.proxy_remoto || "").split(":")[0]}:${esA ? 9001 : 9002}`;
+}
+
 function pintarTopologia() {
   if (!ESTADO) return;
   const caja = $("#topologia");
@@ -394,7 +412,7 @@ function pintarTopologia() {
       ESTADO.proxy ? tarjeta("Canal ruidoso (este equipo)", perfilLegible(ESTADO.proxy.cfg))
                    : tarjeta("Canal ruidoso (otro equipo)", `UDP ${ESTADO.proxy_remoto}`, "remoto"),
       flecha(),
-      tarjeta(`${otro} (otro equipo)`, "", "remoto"));
+      tarjeta(`${otro} (otro equipo)`, `UDP ${dirOtroNodo(n)}`, "remoto"));
   }
 }
 
@@ -747,42 +765,7 @@ function agregarLinea(e, animar) {
 // caracteres de control (dañados) se muestran como � para que se vean
 const visible = (c) => ((c < " " && c !== "\n") || c === "\u007f") ? "�" : c;
 
-function textoComparado(recibido, original) {
-  const pre = el("pre", { class: "texto-rx" });
-  const r = Array.from(recibido), o = original == null ? null : Array.from(original);
-  let distintos = 0;
-  r.forEach((c, i) => {
-    if (o && c !== o[i]) { distintos++; pre.append(el("mark", { class: "dano", text: visible(c) })); }
-    else pre.append(visible(c));
-  });
-  if (o) distintos += Math.max(0, o.length - r.length);
-  return [pre, o ? distintos : null];
-}
-
 const cargarImagen = (src) => new Promise((ok, mal) => { const i = new Image(); i.onload = () => ok(i); i.onerror = mal; i.src = src; });
-
-async function compararImagenes(urlOriginal, urlRecibida) {
-  const [a, b] = await Promise.all([cargarImagen(urlOriginal), cargarImagen(urlRecibida)]);
-  const w = a.naturalWidth, h = a.naturalHeight;
-  const pixeles = (img) => {
-    const c = document.createElement("canvas"); c.width = w; c.height = h;
-    const x = c.getContext("2d"); x.drawImage(img, 0, 0, w, h);
-    return x.getImageData(0, 0, w, h).data;
-  };
-  const pa = pixeles(a), pb = pixeles(b);
-  const mapa = new ImageData(w, h);
-  let distintos = 0;
-  for (let i = 0; i < pa.length; i += 4) {
-    if (pa[i] !== pb[i] || pa[i + 1] !== pb[i + 1] || pa[i + 2] !== pb[i + 2]) {
-      distintos++; mapa.data.set([255, 40, 40, 255], i);                 // dañado: rojo
-    } else {
-      const g = (pa[i] + pa[i + 1] + pa[i + 2]) / 3 * 0.35; mapa.data.set([g, g, g, 255], i);  // intacto: gris oscuro
-    }
-  }
-  const c = document.createElement("canvas"); c.width = w; c.height = h;
-  c.getContext("2d").putImageData(mapa, 0, 0);
-  return { distintos, total: w * h, mapa: c.toDataURL() };
-}
 
 // Visor: amplía las imágenes para compararlas con claridad (clic en cualquiera; Esc o clic fuera para cerrar)
 function abrirVisor(items) {
@@ -799,50 +782,51 @@ function abrirVisor(items) {
   document.body.append(visor);
 }
 
-async function mostrarRecepcion(e) {
-  const orig = originales[e.id_tx];
+// El original lo tiene el navegador que envió; si no, el servidor lo recibió por un canal aparte (sin ruido).
+async function obtenerOriginal(id) {
+  if (originales[id]) return originales[id];
+  for (let i = 0; i < 5; i++) {
+    try {
+      const r = await fetch(`/api/original?id=${encodeURIComponent(id)}`, { cache: "no-store" });
+      if (r.ok) {
+        const d = await r.json();
+        const o = d.tipo === "texto"
+          ? { tipo: "texto", texto: d.texto }
+          : { tipo: "imagen", nombre: d.nombre, url: `/api/original/img?id=${encodeURIComponent(id)}` };
+        originales[id] = o;
+        return o;
+      }
+    } catch (err) {}
+    await new Promise(ok => setTimeout(ok, 400));
+  }
+  return null;
+}
+
+// Panel "Original": solo lo que se envió, sin marcas
+function pintarOriginal(orig) {
+  const caja = $("#original");
+  if (!orig) { caja.replaceChildren(el("p", { class: "nota", text: "El original no está disponible en este equipo." })); return; }
+  if (orig.tipo === "texto") { caja.replaceChildren(el("pre", { class: "texto-rx", text: orig.texto })); return; }
+  const img = el("img", { class: "original-img", src: orig.url, alt: "Original" });
+  img.addEventListener("click", () => abrirVisor([[orig.url, "Original"]]));
+  caja.replaceChildren(img);
+}
+
+// Panel "Lo que llegó": el contenido tal como llegó, sin resaltar nada
+function mostrarRecepcion(e) {
   const pie = el("p", { class: "nota", text: `Recibido por ${nombreCorto(e.nodo)} en ${e.segundos} s` });
-  const veredicto = (ok, t) => el("p", { class: "veredicto " + (ok ? "ok" : "mal"), text: (ok ? "✔ " : "✖ ") + t });
-  const fig = (url, cap) => el("figure", {}, el("img", { src: url, alt: cap }), el("figcaption", { text: cap }));
+  obtenerOriginal(e.id_tx).then(pintarOriginal);
 
   if (e.texto != null) {
-    const [pre, distintos] = textoComparado(e.texto, orig?.tipo === "texto" ? orig.texto : null);
-    const partes = [pre];
-    if (distintos === 0) partes.push(veredicto(true, "Idéntico al original"));
-    else if (distintos) partes.push(veredicto(false, `${distintos} ${distintos > 1 ? "caracteres alterados" : "carácter alterado"} respecto al original`));
-    $("#resultado").replaceChildren(...partes, pie);
+    $("#resultado").replaceChildren(el("pre", { class: "texto-rx", text: Array.from(e.texto, visible).join("") }), pie);
     return;
   }
-
   const src = `/archivos/recibidos/${encodeURIComponent(e.archivo)}?t=${Date.now()}`;
-  const ilegible = "La imagen llegó tan dañada que no se puede abrir: el ruido alcanzó el encabezado del archivo (donde dice su tamaño y formato).";
-  if (orig?.tipo !== "imagen") {  // no la envió este navegador: se muestra sin comparar
-    const f = fig(src, "Recibida");
-    f.querySelector("img").onerror = () => f.replaceWith(veredicto(false, ilegible));
-    f.querySelector("img").addEventListener("click", () => abrirVisor([[src, "Recibida"]]));
-    $("#resultado").replaceChildren(el("div", { class: "comparar uno img" }, f), pie);
-    return;
-  }
-  try {
-    const r = await compararImagenes(orig.url, src);
-    const pct = 100 * r.distintos / r.total;
-    const figs = [fig(orig.url, "Original"), fig(src, "Recibida")];
-    if (r.distintos) figs.push(fig(r.mapa, "Píxeles dañados (rojo)"));
-    const items = [[orig.url, "Original (enviada)"], [src, "Recibida"]];
-    if (r.distintos) items.push([r.mapa, "Píxeles dañados (rojo)"]);
-    const rejilla = el("div", { class: "comparar img" + (r.distintos ? " tres" : "") }, ...figs);
-    rejilla.addEventListener("click", (ev) => { if (ev.target.tagName === "IMG") abrirVisor(items); });
-    const ampliar = el("button", { class: "boton", type: "button", text: "🔍 Ampliar y comparar" });
-    ampliar.addEventListener("click", () => abrirVisor(items));
-    $("#resultado").replaceChildren(
-      rejilla, ampliar,
-      r.distintos
-        ? veredicto(false, `${r.distintos} de ${r.total} píxeles dañados (${pct < 1 ? pct.toFixed(2) : pct.toFixed(1)} %)`)
-        : veredicto(true, "Idéntica al original, píxel por píxel"),
-      pie);
-  } catch (err) {
-    $("#resultado").replaceChildren(el("div", { class: "comparar uno" }, fig(orig.url, "Original")), veredicto(false, ilegible), pie);
-  }
+  const img = el("img", { class: "original-img", src, alt: "Recibida" });
+  img.addEventListener("click", () => abrirVisor([[src, "Recibida"]]));
+  img.onerror = () => img.replaceWith(el("p", { class: "veredicto mal",
+    text: "✖ La imagen llegó tan dañada que no se puede abrir: el ruido alcanzó el encabezado del archivo." }));
+  $("#resultado").replaceChildren(img, pie);
 }
 
 // ---------------------------------------------------------------- eventos en vivo

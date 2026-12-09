@@ -2,6 +2,7 @@ import argparse
 import json
 import mimetypes
 import queue
+import socket
 import threading
 import time
 import webbrowser
@@ -9,7 +10,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import errores as E
 import nodo as N
@@ -24,6 +25,7 @@ CARPETAS = {
 }
 N.CARPETA_RECIBIDOS = CARPETAS["recibidos"]  # los nodos guardan aquí lo que reciben
 MAX_SUBIDA = 2 * 1024 * 1024
+PUERTO_ORIGINAL = 9100  # canal TCP aparte (sin ruido) por el que el emisor entrega el original al receptor, solo para comparar
 
 
 def config_canal_demo() -> P.ConfigCanal:   
@@ -75,6 +77,9 @@ class Sistema:
         self.proxy_remoto = ""
         self._ocupados: set = set()
         self._lock_ocupados = threading.Lock()
+        self.originales: Dict[str, Dict[str, Any]] = {}  # id_tx -> original (texto o imagen) para comparar al llegar
+        self._por_enviar: Dict[str, Dict[str, Any]] = {}  # nodo -> original que está a punto de enviar
+        self._puerto_original = args.orig_port
 
         if self.modo == "local":
             self.proxy = P.ProxyRuidoso(
@@ -103,12 +108,73 @@ class Sistema:
         for n in self.nodos.values():
             n.detectores, n.usar_hamming = detectores, hamming  # por defecto: sin protección
             n.timeout_seg = args.timeout
-            n.on_evento = self.bus.publicar
+            n.on_evento = self._evento_nodo
             n.abrir_imagenes = False  # la imagen se muestra en la web
             threading.Thread(target=n.bucle_recepcion, daemon=True).start()
+        if self.modo == "red":
+            threading.Thread(target=self._escuchar_originales, daemon=True).start()
         if self.proxy is not None:
             self.proxy.on_evento = self.bus.publicar
             threading.Thread(target=self.proxy.bucle_red, daemon=True).start()
+
+    # ----------------------------------------------- original para comparar
+    def _evento_nodo(self, evento: Dict[str, Any]) -> None:
+        self.bus.publicar(evento)
+        if evento.get("evento") == "TX_INICIO" and evento.get("id_tx"):
+            original = self._por_enviar.pop(evento.get("nodo"), None)
+            if original is not None:
+                self._guardar_original(evento["id_tx"], original)
+                if self.modo == "red":
+                    threading.Thread(target=self._enviar_original, args=(evento["nodo"], evento["id_tx"], original), daemon=True).start()
+
+    def _guardar_original(self, id_tx: str, original: Dict[str, Any]) -> None:
+        self.originales[id_tx] = original
+        while len(self.originales) > 20:  # no crece sin límite
+            self.originales.pop(next(iter(self.originales)))
+
+    def _equipo_contrario(self, nombre: str) -> str:
+        if self.proxy is not None:  # el otro nodo es el que el proxy tiene registrado para el rol contrario
+            return (self.proxy.nodo_b if nombre == "Nodo-A" else self.proxy.nodo_a)[0]
+        return next(iter(self.nodos.values())).peer_addr[0]  # sin proxy local: el otro equipo es donde corre el proxy
+
+    def _enviar_original(self, nombre: str, id_tx: str, original: Dict[str, Any]) -> None:
+        cuerpo = original.get("datos", b"")
+        cabecera = {"id": id_tx, "tipo": original["tipo"], "texto": original.get("texto"),
+                    "nombre": original.get("nombre"), "n": len(cuerpo)}
+        try:
+            with socket.create_connection((self._equipo_contrario(nombre), self._puerto_original), timeout=3) as c:
+                c.sendall(json.dumps(cabecera).encode("utf-8") + b"\n" + cuerpo)
+        except OSError:
+            pass  # sin esto la web del receptor solo muestra lo recibido (no afecta al envío)
+
+    def _escuchar_originales(self) -> None:
+        try:
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind(("0.0.0.0", self._puerto_original))
+            srv.listen(4)
+        except OSError:
+            return
+        while True:
+            conn, _ = srv.accept()
+            threading.Thread(target=self._recibir_original, args=(conn,), daemon=True).start()
+
+    def _recibir_original(self, conn: socket.socket) -> None:
+        try:
+            with conn, conn.makefile("rb") as f:
+                conn.settimeout(5)
+                cab = json.loads(f.readline(65536))
+                n = int(cab.get("n") or 0)
+                if n > MAX_SUBIDA:
+                    return
+                datos = f.read(n) if n else b""
+                if cab["tipo"] == "texto":
+                    orig = {"tipo": "texto", "texto": str(cab.get("texto") or "")}
+                else:
+                    orig = {"tipo": "imagen", "nombre": Path(str(cab.get("nombre") or "imagen.bmp")).name, "datos": datos}
+                self._guardar_original(str(cab["id"]), orig)
+        except (OSError, ValueError, KeyError):
+            pass
 
     # ------------------------------------------------------------- estado
     def estado(self) -> Dict[str, Any]:
@@ -246,6 +312,7 @@ class Sistema:
         if not texto:
             raise ValueError("El mensaje está vacío")
         nodo = self._nodo(d.get("desde"))
+        self._por_enviar[nodo.nombre] = {"tipo": "texto", "texto": texto}
         self._lanzar(nodo, nodo.enviar_texto, texto)
 
     def enviar_muestra(self, d: Dict[str, Any]) -> None:
@@ -253,6 +320,7 @@ class Sistema:
         if not ruta.is_file() or ruta.stat().st_size == 0:
             raise ValueError(f"La muestra no existe o está vacía: {ruta.name}")
         nodo = self._nodo(d.get("desde"))
+        self._por_enviar[nodo.nombre] = {"tipo": "imagen", "nombre": ruta.name, "datos": ruta.read_bytes()}
         self._lanzar(nodo, nodo.enviar_archivo, ruta)
 
     def enviar_subida(self, nombre: str, contenido: bytes, desde: Optional[str]) -> str:
@@ -263,6 +331,7 @@ class Sistema:
         ruta = CARPETAS["subidas"] / nombre
         ruta.write_bytes(contenido)
         nodo = self._nodo(desde)
+        self._por_enviar[nodo.nombre] = {"tipo": "imagen", "nombre": nombre, "datos": contenido}
         self._lanzar(nodo, nodo.enviar_archivo, ruta)
         return nombre
 
@@ -460,6 +529,8 @@ class Manejador(BaseHTTPRequestHandler):
             self._json(self.sistema.estado())
         elif ruta == "/api/eventos":
             self._eventos()
+        elif ruta in ("/api/original", "/api/original/img"):
+            self._original(ruta.endswith("/img"), parse_qs(urlparse(self.path).query).get("id", [""])[0])
         elif ruta.startswith("/archivos/"):
             partes = ruta.split("/")  # ['', 'archivos', carpeta, nombre]
             if len(partes) == 4 and partes[2] in CARPETAS:
@@ -469,6 +540,23 @@ class Manejador(BaseHTTPRequestHandler):
                 self._json({"error": "ruta no permitida"}, 404)
         else:
             self._json({"error": "no encontrado"}, 404)
+
+    def _original(self, imagen: bool, id_tx: str) -> None:
+        orig = self.sistema.originales.get(id_tx)
+        if orig is None:
+            self._json({"error": "original no disponible"}, 404)
+        elif not imagen:
+            self._json({"tipo": orig["tipo"], "texto": orig.get("texto"), "nombre": orig.get("nombre")})
+        elif orig["tipo"] != "imagen":
+            self._json({"error": "no es una imagen"}, 404)
+        else:
+            datos = orig["datos"]
+            self.send_response(200)
+            self.send_header("Content-Type", mimetypes.guess_type(orig["nombre"])[0] or "application/octet-stream")
+            self.send_header("Content-Length", str(len(datos)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(datos)
 
     def _eventos(self) -> None:
         self.send_response(200)
@@ -556,6 +644,8 @@ def main() -> None:
                         help="timeout ARQ inicial (en la Mac súbelo si el proxy remoto tiene mucho retraso)")
     parser.add_argument("--proteccion", default="ninguna",
                         help="protección inicial: ninguna | crc | hamming | crc+hamming")
+    parser.add_argument("--orig-port", type=int, default=PUERTO_ORIGINAL,
+                        help="puerto TCP del canal aparte que lleva el original al receptor para compararlo")
     parser.add_argument("--web-host", default="127.0.0.1")
     parser.add_argument("--web-port", type=int, default=8000)
     parser.add_argument("--no-abrir", action="store_true", help="no abrir el navegador automáticamente")
