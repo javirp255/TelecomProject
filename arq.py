@@ -5,11 +5,7 @@ from trama import Trama
 
 @dataclass
 class ControlARQ:
-    """
-    Control de retransmisión estilo Go-Back-N para el emisor.
-    Mantiene las tramas enviadas aún no confirmadas (fuera de la ventana confirmada)
-    y permite decidir qué retransmitir ante pérdida, timeout o NACK.
-    """
+   
     tamano_ventana: int = 2
     max_reintentos: int = 5
 
@@ -21,24 +17,18 @@ class ControlARQ:
         self.reintentos_por_seq: dict[int, int] = {}
         self.eventos: List[str] = []
 
-    def puede_enviar(self, total_tramas: int) -> bool:
-        """Indica si hay espacio en la ventana y quedan tramas por enviar."""
+    def puede_enviar(self, total_tramas: int) -> bool:       
         return (
             self.siguiente_seq < total_tramas
             and (self.siguiente_seq - self.base) < self.tamano_ventana
         )
 
     def registrar_envio(self, seq: int) -> None:
-        """Avanza el puntero de envío y registra el evento."""
         if seq >= self.siguiente_seq:
             self.siguiente_seq = seq + 1
         self.eventos.append(f"ENVIO seq={seq} (ventana [{self.base}..{max(self.base, self.siguiente_seq - 1)}])")
 
     def recibir_ack(self, ack_seq: int) -> None:
-        """
-        Procesa un ACK acumulativo: confirma todo hasta ack_seq (inclusive)
-        y desliza la ventana.
-        """
         if ack_seq >= self.base:
             self.base = ack_seq + 1
             self.eventos.append(f"ACK seq={ack_seq} -> nueva base={self.base}")
@@ -46,10 +36,6 @@ class ControlARQ:
             self.eventos.append(f"ACK duplicado/antiguo seq={ack_seq} (base actual={self.base})")
 
     def manejar_nack_o_timeout(self, seq_fallida: int, tramas: List[Trama], motivo: str = "NACK") -> List[Trama]:
-        """
-        En Go-Back-N, si falla la trama `seq_fallida` (o vence su tiempo),
-        se retransmite desde `max(self.base, seq_fallida)` hasta `self.siguiente_seq - 1`.
-        """
         inicio = max(self.base, seq_fallida)
         fin = max(inicio, self.siguiente_seq - 1)
 
@@ -71,21 +57,12 @@ class ControlARQ:
 
 @dataclass
 class ReceptorARQ:
-    """
-    Control en el lado receptor para tramas en orden (Go-Back-N).
-    Espera `esperado_seq`; si llega una trama fuera de orden, descarta
-    y pide retransmitir desde `esperado_seq`.
-    """
+    
     esperado_seq: int = 0
     recibidas_en_orden: List[Trama] = field(default_factory=list)
     seqs_vistas: Set[int] = field(default_factory=set)
 
-    def procesar_trama(self, trama: Trama, error_detectado: bool = False) -> tuple[str, int]:
-        """
-        Devuelve una tupla (accion, seq_referencia):
-          - ("ACK", trama.seq) si es válida y corresponde a `esperado_seq`.
-          - ("NACK", self.esperado_seq) si hay error o viene fuera de secuencia.
-        """
+    def procesar_trama(self, trama: Trama, error_detectado: bool = False) -> tuple[str, int]:    
         if error_detectado:
             return ("NACK", self.esperado_seq)
 

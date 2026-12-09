@@ -1,10 +1,8 @@
 def texto_a_bits(texto: str) -> str:
-    """Convierte un texto UTF-8 a una cadena de bits ('0' y '1')."""
     return "".join(f"{byte:08b}" for byte in texto.encode("utf-8"))
 
 
 def bits_a_texto(bits: str) -> str:
-    """Convierte una cadena de bits (múltiplo de 8) a texto UTF-8."""
     if len(bits) % 8 != 0:
         raise ValueError("La longitud de la cadena de bits debe ser múltiplo de 8")
     bytes_lista = [int(bits[i : i + 8], 2) for i in range(0, len(bits), 8)]
@@ -12,7 +10,6 @@ def bits_a_texto(bits: str) -> str:
 
 
 def voltear_bit(bits: str, posicion: int) -> str:
-    """Invierte el bit en `posicion` (0 es el primero). Útil para simular ruido."""
     if posicion < 0 or posicion >= len(bits):
         raise IndexError("Posición de bit fuera de rango")
     bit_cambiado = "1" if bits[posicion] == "0" else "0"
@@ -22,7 +19,6 @@ def voltear_bit(bits: str, posicion: int) -> str:
 # ---------------- DISTANCIA HAMMING ----------------
 
 def distancia_hamming(bits_a: str, bits_b: str) -> int:
-    """Calcula cuántos bits son distintos entre dos cadenas binarias de igual largo."""
     if len(bits_a) != len(bits_b):
         raise ValueError("Las cadenas de bits deben tener la misma longitud")
     return sum(1 for a, b in zip(bits_a, bits_b) if a != b)
@@ -35,10 +31,6 @@ def _xor_bits(a: str, b: str) -> str:
 
 
 def calcular_crc(bits: str, generador: str = "10011") -> str:
-    """
-    Calcula el residuo CRC dado un mensaje en bits y un polinomio generador.
-    Por defecto usa '10011' (x^4 + x + 1, residuo de 4 bits).
-    """
     grado = len(generador) - 1
     if grado <= 0:
         raise ValueError("El generador debe tener al menos 2 bits")
@@ -60,28 +52,18 @@ def verificar_crc(bits: str, crc_recibido: str, generador: str = "10011") -> boo
 # ---------------- VRC Y LRC (PARIDAD) ----------------
 
 def _bloques_de_8(bits: str) -> list:
-    """Parte la cadena en bloques de 8 bits; el último se rellena con ceros a la derecha."""
     return [bits[i:i + 8].ljust(8, "0") for i in range(0, len(bits), 8)]
 
 
 def calcular_vrc(bits: str) -> str:
-    """
-    VRC (paridad vertical, por carácter): un bit de paridad par por cada byte.
-    Devuelve una cadena con un bit por bloque de 8 bits.
-    """
     return "".join(str(bloque.count("1") % 2) for bloque in _bloques_de_8(bits))
 
 
 def verificar_vrc(bits: str, valor) -> bool:
-    """True si la paridad de cada byte coincide con la recibida."""
     return calcular_vrc(bits) == valor
 
 
 def calcular_lrc(bits: str) -> str:
-    """
-    LRC (paridad longitudinal, por columna): XOR de todos los bytes.
-    Devuelve un byte de 8 bits (paridad par de cada columna).
-    """
     acumulado = "0" * 8
     for bloque in _bloques_de_8(bits):
         acumulado = _xor_bits(acumulado, bloque)
@@ -89,17 +71,12 @@ def calcular_lrc(bits: str) -> str:
 
 
 def verificar_lrc(bits: str, valor) -> bool:
-    """True si el byte LRC coincide con el calculado."""
     return calcular_lrc(bits) == valor
 
 
 # ---------------- CÓDIGO HAMMING (CORRECCIÓN DE 1 BIT) ----------------
 
 def codificar_hamming(bits_datos: str) -> str:
-    """
-    Codifica una cadena de bits usando código Hamming (paridad par).
-    Las posiciones de paridad son potencias de 2 (1, 2, 4, 8, ... en base 1).
-    """
     if not bits_datos or any(c not in "01" for c in bits_datos):
         raise ValueError("bits_datos debe contener solo '0' y '1'")
 
@@ -133,14 +110,6 @@ def codificar_hamming(bits_datos: str) -> str:
 
 
 def decodificar_hamming(bits_recibidos: str) -> dict:
-    """
-    Verifica y corrige (si es posible) un error de 1 bit en una palabra Hamming.
-    Devuelve un diccionario con:
-      - corregido: bool
-      - posicion_error: int (0 si no hay error, o posición en base 1)
-      - bits_corregidos: str
-      - datos: str (bits originales de datos recuperados)
-    """
     if not bits_recibidos or any(c not in "01" for c in bits_recibidos):
         raise ValueError("bits_recibidos debe contener solo '0' y '1'")
 

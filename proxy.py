@@ -1,19 +1,3 @@
-"""
-proxy.py - Proxy de Canal Ruidoso UDP (Chami - Bloque B)
-
-Se coloca entre dos nodos (A y B). Todo lo que llega desde A se reenvía a B y
-viceversa, aplicando en el camino los efectos del canal:
-
-  * Ruido       -> voltea N bits de la palabra transmitida (código Hamming o payload)
-  * Atenuación  -> descarta paquetes con cierta probabilidad
-  * Distorsión  -> retardo fijo, jitter y reordenamiento
-  * Perfiles    -> medio (guiado / no guiado), sentido (Simplex / Half / Full-Duplex)
-                   y sincronía (Asíncrono / Síncrono / Isócrono), que modifican
-                   latencia, velocidad, ritmo y pérdida.
-
-Topología por defecto (todo en localhost):
-    Nodo A (9002)  <-->  Proxy (9000)  <-->  Nodo B (9001)
-"""
 import argparse
 import json
 import random
@@ -103,13 +87,6 @@ def _voltear_bits_str(bits: str, num_bits: int) -> Tuple[str, list]:
 
 
 def corromper_trama(obj: Dict[str, Any], num_bits: int) -> str:
-    """
-    Aplica ruido a la palabra que realmente viaja por el canal:
-      - Si la trama lleva código Hamming (control["hamming"]), se voltean bits ahí.
-        Con 1 bit el receptor lo corrige; con 2+ bits el CRC lo detecta.
-      - Si no, se voltean bits del payload (bytes ASCII) y el CRC lo detecta.
-    Devuelve una descripción del daño para el log.
-    """
     control = obj.get("control") or {}
     ham = control.get("hamming")
     if isinstance(ham, str) and ham:

@@ -1,22 +1,3 @@
-"""
-web.py - Interfaz web local del Túnel de Transmisión Confiable sobre UDP (Bloque B)
-
-No reescribe el protocolo: usa los mismos NodoUDP (nodo.py) y ProxyRuidoso (proxy.py),
-que a su vez usan trama.py, errores.py y arq.py. Solo se suscribe a sus eventos
-y los muestra en el navegador en tiempo real (Server-Sent Events).
-
-Sin dependencias extra (solo biblioteca estándar + rich, que ya usa el proyecto).
-
-Modos de arranque:
-  python web.py
-      Simulación local: Proxy + Nodo A + Nodo B dentro de este proceso (ideal para practicar).
-  python web.py --rol b --proxy --nodo-a IP_MAC:9002
-      Windows (Chami): Nodo B + proxy ruidoso; la Mac se conecta al puerto 9000.
-  python web.py --rol a --peer-host IP_WIN
-      Mac (Javier): solo Nodo A; el canal se controla desde la web de Windows.
-
-Después abrir http://127.0.0.1:8000 (se abre sola).
-"""
 import argparse
 import json
 import mimetypes
@@ -45,24 +26,17 @@ N.CARPETA_RECIBIDOS = CARPETAS["recibidos"]  # los nodos guardan aquí lo que re
 MAX_SUBIDA = 2 * 1024 * 1024
 
 
-def config_canal_demo() -> P.ConfigCanal:
-    """
-    Canal inicial de la web: fibra óptica (casi sin pérdida base), Full-Duplex, Asíncrono.
-    El ruido afecta a la mitad de las tramas: así, con protección, el ARQ siempre logra
-    entregar, y sin protección se ve el daño en parte del mensaje o de la imagen.
-    """
+def config_canal_demo() -> P.ConfigCanal:   
     return P.ConfigCanal(medio="fibra_optica", prob_ruido=0.5)
 
 
 def timeout_auto(cfg: P.ConfigCanal) -> float:
-    """Timeout de ARQ suficiente para ida y vuelta por el proxy (latencia del medio + retraso + jitter)."""
     ida = P.MEDIOS[cfg.medio]["latencia_base"] + cfg.retardo_fijo + cfg.jitter_max
     return round(max(1.0, 2 * ida + 0.6), 1)
 
 
 # ================================================================ eventos
 class BusEventos:
-    """Reparte los eventos de nodos y proxy a todos los navegadores conectados."""
 
     def __init__(self, historial: int = 600) -> None:
         self._subs: List["queue.Queue[Dict[str, Any]]"] = []
@@ -92,7 +66,6 @@ class BusEventos:
 
 # ================================================================ sistema
 class Sistema:
-    """Arranca los nodos (y el proxy si corresponde) y expone operaciones para la web."""
 
     def __init__(self, args: argparse.Namespace) -> None:
         self.bus = BusEventos()

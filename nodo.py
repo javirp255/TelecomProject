@@ -1,23 +1,3 @@
-"""
-nodo.py - Nodo UDP bidireccional con consola rich (Chami - Bloque B)
-
-Cada nodo puede ENVIAR y RECIBIR al mismo tiempo:
-  * Un hilo escucha el socket UDP: procesa tramas DATA/EOF (como receptor)
-    y ACK/NACK (respuestas para su propio emisor).
-  * La consola permite mandar texto (msg) o imágenes (img) de forma confiable
-    usando ARQ (arq.py), CRC + Hamming (errores.py) y tramas JSON (trama.py).
-
-Protección de cada trama DATA (lado emisor):
-    payload -> bits -> CRC-16 (detección) + código Hamming (corrección de 1 bit)
-    Los datos viajan DENTRO de la palabra Hamming; el proxy le mete ruido ahí.
-Lado receptor:
-    decodifica Hamming (corrige 1 bit) -> verifica CRC -> ACK o NACK.
-
-Uso rápido en localhost:
-    python proxy.py
-    python nodo.py --rol b
-    python nodo.py --rol a
-"""
 import argparse
 import os
 import platform
@@ -57,7 +37,7 @@ console = Console()
 
 Direccion = Tuple[str, int]
 
-GENERADOR_CRC = "11000000000000101"  # CRC-16 (x^16 + x^15 + x^2 + 1)
+GENERADOR_CRC = "11000000000000101"  # CRC-16 
 BLOQUE_TEXTO = 8
 BLOQUE_ARCHIVO = 256
 LIMITE_SIN_RESPUESTA = 5  # timeouts seguidos sin ningún ACK/NACK -> el enlace se da por caído
@@ -93,15 +73,7 @@ def abrir_archivo_visual(ruta: Path) -> None:
         console.print(f"[yellow]No se pudo abrir {ruta}: {exc}[/yellow]")
 
 
-# ---------------------------------------------------- detectores de error
-# trama.control es un diccionario extensible. Cada detector guarda su valor
-# bajo su propia clave (control["crc"], control["vrc"], control["lrc"], ...).
-#
-# Contrato para sumar un detector nuevo en errores.py (sin tocar Trama ni nodo.py):
-#     calcular_<clave>(bits: str) -> valor          bits = cadena '0'/'1' de los datos
-#     verificar_<clave>(bits: str, valor) -> bool
-# y agregar <clave> a CLAVES_DETECCION. Si errores.py aún no tiene las funciones,
-# el detector simplemente no se usa.
+
 Detector = Tuple[Callable[[str], Any], Callable[[str, Any], bool]]
 
 CLAVES_DETECCION = ("crc", "vrc", "lrc")
@@ -120,16 +92,11 @@ for _clave in CLAVES_DETECCION:
 
 
 def bits_de_datos(trama: Trama) -> str:
-    """Bits que protegen los detectores: el payload, o el tipo si la trama no lleva datos (EOF)."""
     return texto_a_bits(trama.payload) if trama.payload else texto_a_bits(trama.tipo)
 
 
 # ------------------------------------------------- protección de las tramas
 def proteger_trama(trama: Trama, detectores: Iterable[str], usar_hamming: bool) -> None:
-    """
-    Lado emisor: agrega a trama.control un valor por cada detector activo y,
-    si corresponde, el código Hamming. Con Hamming, los datos viajan dentro del código.
-    """
     bits = bits_de_datos(trama)
     for clave in detectores:
         calcular, _ = DETECTORES[clave]
@@ -140,7 +107,6 @@ def proteger_trama(trama: Trama, detectores: Iterable[str], usar_hamming: bool) 
 
 
 def comprobar_detectores(control: Dict[str, Any], bits: str) -> Tuple[List[str], List[str], List[str]]:
-    """Revisa cada detector presente en la trama. Devuelve (pasaron, fallaron, sin_soporte)."""
     pasaron, fallaron, sin_soporte = [], [], []
     for clave in CLAVES_DETECCION:
         if clave not in control:
@@ -154,11 +120,6 @@ def comprobar_detectores(control: Dict[str, Any], bits: str) -> Tuple[List[str],
 
 
 def verificar_trama(trama: Trama) -> Tuple[bool, bool, str]:
-    """
-    Lado receptor: Hamming (corrige 1 bit) y luego todos los detectores presentes.
-    Devuelve (valida, corregida, detalle). Si es válida y venía con Hamming,
-    deja el payload reconstruido en trama.payload.
-    """
     ham = trama.control.get("hamming")
     partes: List[str] = []
     corregida = False
@@ -197,12 +158,6 @@ _ALFABETO_B64 = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456
 
 
 def sanear_base64(tramas: List[Trama]) -> List[Trama]:
-    """
-    Sin protección, el ruido puede dejar caracteres que no son Base64 en el payload.
-    Para que el archivo se pueda reconstruir *con* el daño (y no falle entero),
-    cada carácter inválido se cambia por 'A' y cada bloque conserva su largo original.
-    Si los datos llegaron intactos, no cambia nada.
-    """
     datos = sorted((t for t in tramas if t.tipo == "DATA"), key=lambda t: t.seq)
     if not datos:
         return tramas
