@@ -29,7 +29,8 @@ PUERTO_ORIGINAL = 9100  # canal TCP aparte (sin ruido) por el que el emisor entr
 
 
 def config_canal_demo() -> P.ConfigCanal:   
-    return P.ConfigCanal(medio="fibra_optica", prob_ruido=0.5)
+    # El medio (par trenzado) no se muestra en la web, pero sigue siendo parte del proceso
+    return P.ConfigCanal(medio="par_trenzado", prob_ruido=0.5)
 
 
 def timeout_auto(cfg: P.ConfigCanal) -> float:

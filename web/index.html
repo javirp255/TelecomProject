@@ -278,7 +278,6 @@
             <input type="range" id="c-retardo" min="0" max="1000" step="50"></div>
 
           <div class="subtitulo">Perfil del canal</div>
-          <div class="campo"><label for="c-medio">Medio de transmisión</label><select id="c-medio"></select></div>
           <div class="campo"><label for="c-sentido">Sentido</label><select id="c-sentido"></select></div>
           <p class="nota" id="ayuda-perfil"></p>
           <div class="metricas" id="stats-proxy"></div>
@@ -454,14 +453,12 @@ function aplicarEstado(estado, forzar = false) {
   pintarTopologia();
 }
 
-const NOMBRE_MEDIO = { par_trenzado: "Par trenzado", coaxial: "Coaxial", fibra_optica: "Fibra óptica",
-  satelite: "Satélite", estacion_terrena: "Estación terrena", infrarrojo: "Infrarrojo" };
 const AYUDA_SENTIDO = {
   "Simplex": "Simplex: solo viaja de A a B, así que las confirmaciones no pueden volver y el ARQ falla.",
   "Half-Duplex": "Half-Duplex: ambos sentidos, pero uno a la vez.",
   "Full-Duplex": "Full-Duplex: ambos sentidos al mismo tiempo.",
 };
-const perfilLegible = (c) => `${NOMBRE_MEDIO[c.medio] || c.medio} · ${c.sentido}`;
+const perfilLegible = (c) => c.sentido;
 
 function pintarCanal(c) {
   const poner = (id, v) => { if (document.activeElement !== $(id)) $(id).value = v; };
@@ -469,14 +466,9 @@ function pintarCanal(c) {
   poner("#c-perdida", Math.round(c.prob_perdida * 100));
   poner("#c-retardo", Math.round(c.retardo_fijo * 1000));
   const op = ESTADO.opciones;
-  if (!$("#c-medio").options.length) {
-    const grupo = (etq, guiado) => el("optgroup", { label: etq }, ...Object.entries(op.medios)
-      .filter(([, v]) => v.guiado === guiado)
-      .map(([k, v]) => el("option", { value: k, text: `${NOMBRE_MEDIO[k] || k} (${v.latencia_ms.toFixed(0)} ms)` })));
-    $("#c-medio").append(grupo("Guiado", true), grupo("No guiado", false));
+  if (!$("#c-sentido").options.length) {
     $("#c-sentido").append(...op.sentidos.map(s => el("option", { value: s, text: s })));
   }
-  $("#c-medio").value = c.medio;
   $("#c-sentido").value = c.sentido;
   $("#ayuda-perfil").textContent = `${AYUDA_SENTIDO[c.sentido] || ""}`;
   etiquetasCanal();
@@ -515,7 +507,7 @@ const leerCanal = () => ({ bits_error: +$("#c-bits").value, prob_perdida: $("#c-
   $(id).addEventListener("input", () => { etiquetasCanal(); debounce(() => enviarCanal(leerCanal())); }));
 $("#btn-limpiar-stats").addEventListener("click", () => enviarCanal({ reiniciar_stats: true }, true));
 $$("[data-preset]").forEach(b => b.addEventListener("click", () => enviarCanal(ESCENARIOS[b.dataset.preset], true)));
-[["#c-medio", "medio"], ["#c-sentido", "sentido"]].forEach(([id, clave]) =>
+[["#c-sentido", "sentido"]].forEach(([id, clave]) =>
   $(id).addEventListener("change", () => enviarCanal({ [clave]: $(id).value }, true)));
 
 // ---------------------------------------------------------------- protección
